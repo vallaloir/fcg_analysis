@@ -1,0 +1,16 @@
+{
+  "notebook.formatOnSave.enabled": true,
+  "[python]": {
+    "editor.formatOnSave": true,
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.codeActionsOnSave": {
+      "source.fixAll": "explicit", // Lint all files on save
+      "source.organizeImports": "explicit", // Sort imports on save
+    },
+  },
+  // Same for jupyter notebooks
+  "notebook.codeActionsOnSave": {
+    "notebook.source.fixAll": "explicit",
+    "notebook.source.organizeImports": "explicit",
+  },
+}
