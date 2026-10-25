@@ -52,6 +52,7 @@ MAX_EVENTS = 20_000
 MAX_BODY_BYTES = 4_000_000
 SPAN_SLACK_S = 1.0  # events may lie this far outside the recording
 HEART_FS = 500
+CACHE_VERSION = 4  # bump when the display processing changes: caches rebuild
 DISPLAY_FS = {  # Hz of each cached display array
     "erb": int(respiration.RESP_FS),
     "erb_raw": int(respiration.RESP_FS),
@@ -122,8 +123,10 @@ def _load(sub: int) -> dict[str, np.ndarray]:
     csv, npz = CSV_DIR / f"sub{sub:03d}.csv", CACHE_DIR / f"sub{sub:03d}.npz"
     if npz.exists() and npz.stat().st_mtime >= csv.stat().st_mtime:
         with np.load(npz) as z:
-            if {*DISPLAY_FS, "meta"} <= set(z.files):  # else an old cache: rebuild
-                return {k: z[k] for k in z.files}
+            if {*DISPLAY_FS, "meta", "version"} <= set(z.files) and (
+                z["version"] == CACHE_VERSION  # else an old cache: rebuild
+            ):
+                return {k: z[k] for k in z.files if k != "version"}
     print(
         f"sub{sub:03d}: first open, building display cache...",
         file=sys.stderr,
@@ -134,7 +137,7 @@ def _load(sub: int) -> dict[str, np.ndarray]:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = npz.with_suffix(".tmp")
     with open(tmp, "wb") as f:
-        np.savez(f, **data)
+        np.savez(f, **data, version=CACHE_VERSION)
     os.replace(tmp, npz)
     print(
         f"sub{sub:03d}: cached in {time.perf_counter() - start:.1f} s",

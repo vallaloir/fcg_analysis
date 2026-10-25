@@ -1,20 +1,22 @@
 """Breath onset detection from a raw respiration (piezo force) signal.
 
-Ported from the alveos data_store live respiration features.
+Ported from the alveos data_store live respiration features, with the 1 Hz
+lowpass replaced by the Savitzky-Golay filter the FOSTER authors apply to ERB.
 """
 
 from fractions import Fraction
 
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
-from scipy.signal import butter, find_peaks, resample_poly, sosfiltfilt
+from scipy.signal import find_peaks, resample_poly
 
 from ground_truth.springer import _merge_landmarks
+from preprocessing import _sgfiltdec
 
 RESP_FS = 100.0  # processing rate (Hz)
-RESP_LOWPASS_HZ = 1.0
-LOWPASS_ORDER = 2
-SMOOTH_SIGMA_S = 0.25
+SG_ORDER = 21  # as the FOSTER authors, who use 21 for every subject
+# FOSTER's per-subject frames (8-18 s) are tuned for FCG respiration extraction and
+# shift ERB extrema by up to 0.4 s; 4 s keeps labels within ~0.01 s of the raw extrema.
+SG_FRAME_S = 4.0
 BREATH_MIN_S = 1.5  # shortest plausible breath-to-breath interval
 PEAK_PROMINENCE = 0.25  # required prominence, as a fraction of the window IQR
 WINDOW_S = 45  # alveos live_orchestrator.py: detection window and step
@@ -33,10 +35,9 @@ def _resample(x: np.ndarray, fs_in: float, fs_out: float) -> np.ndarray:
 
 
 def _process_signal(x: np.ndarray, fs: float) -> np.ndarray:
-    """Resample to RESP_FS, low-pass, smooth and remove the mean."""
+    """Savitzky-Golay filter at the native rate, resample to RESP_FS, remove the mean."""
+    x = _sgfiltdec(x, fs, SG_ORDER, SG_FRAME_S)
     x = _resample(x, fs, RESP_FS)
-    sos = butter(LOWPASS_ORDER, RESP_LOWPASS_HZ / (RESP_FS / 2), output="sos")
-    x = gaussian_filter1d(sosfiltfilt(sos, x), SMOOTH_SIGMA_S * RESP_FS)
     return x - np.nanmean(x)
 
 
@@ -116,11 +117,12 @@ def breaths(x: np.ndarray, fs: float) -> tuple[np.ndarray, np.ndarray]:
         length (paired by index). ``exp_onsets_s`` is NaN where no peak
         follows a trough before the next one.
     """
-    # The signal is filtered once, so there are no window-edge artefacts. As in
-    # the alveos live detector, extrema are then found in 45 s windows every 5 s
-    # (plus one ending at the signal end), so the IQR-based prominence follows
-    # the local breath depth instead of a global IQR inflated by breath-holds.
-    # Peaks and troughs are each kept when half the windows covering them agree.
+    # The signal is filtered once, as the FOSTER authors filter ERB, so there are
+    # no window-edge artefacts. As in the alveos live detector, extrema are then
+    # found in 45 s windows every 5 s (plus one ending at the signal end), so the
+    # IQR-based prominence follows the local breath depth instead of a global IQR
+    # inflated by breath-holds. Peaks and troughs are each kept when half the
+    # windows covering them agree.
     signal = _process_signal(np.asarray(x, dtype=float), fs)
     peaks, troughs = _windowed_extrema(signal, RESP_FS)
     if not len(troughs):

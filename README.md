@@ -41,7 +41,8 @@ Heart sounds, from PCG:
 
 Breathing, from ERB (it rises on inspiration):
 
-- The alveos live breath detector, ported into `ground_truth/respiration.py`: 100 Hz, 1 Hz lowpass, Gaussian smoothing.
+- The alveos live breath detector, ported into `ground_truth/respiration.py`. Its signal chain is: Savitzky-Golay filter at the native rate, resample to 100 Hz, mean removal.
+- The Savitzky-Golay filter is the one the FOSTER authors apply to ERB (`sgfiltdec` in their demo, `_sgfiltdec` in `preprocessing.py`): order 21 and a fixed 4 s frame for every subject, not their per-subject frames (8 to 18 s), which are tuned for FCG respiration extraction and shift the ERB extrema by up to 0.4 s. It replaces a 1 Hz lowpass, which shifted the extrema of asymmetric breaths earlier.
 - Extrema are found on 45 s windows every 5 s, with prominence 0.25 x the window IQR, floored at 0.5 x the median window IQR.
 - A trough is an inspiration onset and the next peak is the expiration onset. Unpaired troughs are dropped.
 
