@@ -6,6 +6,113 @@
 2. Run `uv sync` to get the expected environment.
 3. Run `uv run <filename> <param1> <param2> ... <param n>` to run a given file.
 
+## GROUND-TRUTH LABELS
+
+Onset labels for the FOSTER recordings (`S1`, `S2`, `inspiration`, `expiration`): generated automatically, then checked by hand in a review tool. Run every command below from the repo root.
+
+### Data
+
+- Put the FOSTER CSVs in `FOSTER/FOSTER_dataset_CSV/sub001.csv` ... `sub040.csv`.
+- Each file is sampled at 10 kHz, with columns `Time,ECG,PVDF,PZT,ACC,PCG,ERB`.
+- `FOSTER/` is gitignored and is never committed.
+
+### Generating labels
+
+```bash
+uv run python -m ground_truth.make_labels
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--data-dir` | `FOSTER/FOSTER_dataset_CSV` | where the `subXXX.csv` files are |
+| `--out-dir` | `ground_truth/labels` | where the labels are written |
+| `--subjects` | `1 ... 40` | subjects to process, e.g. `--subjects 3 7 12` |
+
+Output is `ground_truth/labels/subXXX.csv` with columns `time_s,event`. `event` is `S1`, `S2`, `inspiration` or `expiration`; `time_s` is in seconds on the CSV `Time` axis, with 4 decimals.
+
+### How the labels are made
+
+Heart sounds, from PCG:
+
+- Mean removal and a 50 Hz harmonic notch (from `preprocessing.py`).
+- Resample to 200 Hz.
+- Springer HSMM segmentation, ported from alveos data_store `cardiac.py` into `ground_truth/springer.py`, run on 60 s windows every 5 s.
+- Onsets found in at least 50% of their covering windows are kept.
+
+Breathing, from ERB (it rises on inspiration):
+
+- The alveos live breath detector, ported into `ground_truth/respiration.py`: 100 Hz, 1 Hz lowpass, Gaussian smoothing.
+- Extrema are found on 45 s windows every 5 s, with prominence 0.25 x the window IQR, floored at 0.5 x the median window IQR.
+- A trough is an inspiration onset and the next peak is the expiration onset. Unpaired troughs are dropped.
+
+There is no signal-quality gating: every detected event is labelled, so some subjects need manual review. Each module has a synthetic self-check:
+
+```bash
+uv run python -m ground_truth.springer
+uv run python -m ground_truth.respiration
+```
+
+### Reviewing labels
+
+```bash
+uv run python -m ground_truth.review
+```
+
+Then open http://127.0.0.1:8765 (a browser tab also opens by itself). Flags: `--port N` (default 8765) and `--no-browser`.
+
+- "Address already in use" means another instance is still running: stop it or pass `--port`.
+- The first open of a subject builds a display cache in `FOSTER/review_cache/` (gitignored). Reading the CSV takes about 2 s and the page warns it can take up to a minute; later opens are fast.
+
+**Per recording**, two steps (switch with `Tab`):
+
+1. Breathing: ERB with inspiration/expiration marks, with optional PZT and raw-ERB overlays.
+2. Heart sounds: PCG with S1/S2 onsets and systole (S1 to the next S2) shaded, with optional ECG and Springer-envelope overlays.
+
+`Enter` marks the current step done and advances: from step 1 to step 2, from step 2 to the next subject with a pending step.
+
+**Issue flags** (marks drawn red or amber, count in the top bar, `J` jumps between them):
+
+- Same event twice in a row: inspiration to inspiration, expiration to expiration, S1 to S1, S2 to S2.
+- S1-S1 interval more than 30% off the median of its +/-10 neighbouring intervals (heart step only).
+
+**Keyboard and mouse:**
+
+| Input | Action |
+| --- | --- |
+| Wheel | Zoom around the cursor (a horizontal swipe pans) |
+| Drag background | Pan |
+| `F` or double-click | Fit the whole recording |
+| Click a mark | Select it (within 6 px); `Esc` or a click on empty space deselects |
+| Drag a mark | Move it |
+| `Left` / `Right` | Move the selected mark by 10 ms; `Shift` 100 ms; `Alt` 1 ms |
+| `I` / `O` | Breathing: add inspiration / expiration, snapped to the nearest ERB trough / peak within 0.5 s; `Shift` = no snap |
+| `1` / `2` | Heart sounds: add S1 / S2 |
+| `X` or `Delete` | Delete the selected mark |
+| `Z` | Undo (up to 50 edits) |
+| `J` / `Shift+J` | Jump to the next / previous issue (wraps around) |
+| `Tab` | Switch between the two steps |
+| `Enter` | Mark the step done and advance |
+| `U` | Set the step back to pending |
+| `N` / `P` | Next / previous subject |
+| `M` | Breathing: toggle the PZT overlay |
+| `R` | Breathing: toggle the raw (unfiltered) ERB overlay, on the same scale as the processed ERB |
+| `C` | Heart sounds: toggle the ECG panel (on by default) |
+| `E` | Heart sounds: toggle the Springer envelope |
+
+Added marks go at the mouse position, or at the centre of the view if the pointer is off the plot.
+
+**Saving:**
+
+- Every edit autosaves a full snapshot to `ground_truth/labels_reviewed/subXXX.csv`, in the same format as the auto labels. Marking a step done on an untouched subject copies its auto labels there first.
+- Review status goes to `ground_truth/labels_reviewed/status.json`; subjects with no entry are pending for both steps:
+
+  ```json
+  {"sub001": {"respiration": "done", "heart": "pending", "updated": "2026-10-25T14:03:11+03:00"}}
+  ```
+
+- Auto labels in `ground_truth/labels/` are never modified, and rerunning `make_labels` overwrites only `labels/`.
+- Downstream code should use `labels_reviewed/subXXX.csv` when it exists, and fall back to `labels/subXXX.csv` otherwise.
+
 ## FOR CONTRIBUTORS
 
 Install the recommended Ruff extension (charliermarsh.ruff) for linting and formatting and it is set so that it does it automatically on save.

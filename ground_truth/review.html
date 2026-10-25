@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FOSTER label review</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1d2330; --muted: #6b7280; --line: #e3e6ea;
+    --accent: #2563eb; --ok: #15803d; --bad: #dc2626; --warn: #d97706; --sel: #eef2ff;
+    --signal: #374151; --pzt: #9ca3af; --env: #7c3aed; --raw: #0891b2;
+    --insp: #16a34a; --exp: #db2777; --s1: #ea580c; --s2: #2563eb;
+    --shade-insp: rgba(22, 163, 74, 0.11); --shade-sys: rgba(234, 88, 12, 0.09);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --panel: #1a1e26; --ink: #e5e7eb; --muted: #9ca3af; --line: #2b313c;
+      --accent: #60a5fa; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; --sel: #1e2a44;
+      --signal: #d1d5db; --pzt: #6b7280; --env: #c4b5fd; --raw: #22d3ee;
+      --insp: #4ade80; --exp: #f472b6; --s1: #fb923c; --s2: #60a5fa;
+      --shade-insp: rgba(74, 222, 128, 0.12); --shade-sys: rgba(251, 146, 60, 0.11);
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+         background: var(--bg); color: var(--ink); height: 100vh; display: flex; overflow: hidden; }
+  .mono, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  aside { width: 228px; flex: none; border-right: 1px solid var(--line); background: var(--panel);
+          display: flex; flex-direction: column; }
+  aside h1 { font-size: 15px; margin: 0; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+  #subs { overflow-y: auto; flex: 1; }
+  .sub { display: flex; align-items: center; gap: 5px; padding: 5px 12px; cursor: pointer;
+         border-bottom: 1px solid var(--line); }
+  .sub:hover { background: var(--sel); }
+  .sub.active { background: var(--sel); box-shadow: inset 3px 0 var(--accent); }
+  .sub .name { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; flex: 1; }
+  .chip { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--line);
+          color: var(--muted); white-space: nowrap; }
+  .chip.done { color: var(--ok); border-color: var(--ok); }
+  .edited { color: var(--accent); width: 12px; text-align: center; font-size: 12px; }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 14px;
+         border-bottom: 1px solid var(--line); background: var(--panel); min-height: 46px; }
+  #name { font-size: 16px; }
+  #source { color: var(--muted); font-size: 12px; }
+  #tabs { display: flex; gap: 4px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+           border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  #tabs button { border-radius: 14px; color: var(--muted); }
+  #tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  #tabs button.done::after { content: " ✓"; }
+  label.tog { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); cursor: pointer; }
+  kbd { font-size: 11px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+        padding: 0 4px; color: var(--muted); }
+  .spacer { flex: 1; }
+  #cursor { color: var(--muted); font-size: 12px; min-width: 9ch; text-align: right; }
+  #issues { font-size: 13px; padding: 1px 9px; border-radius: 12px; color: var(--muted); }
+  #issues.has { color: var(--bad); border-color: var(--bad); }
+  #save { font-size: 13px; color: var(--muted); min-width: 9ch; }
+  #save::before { content: "● "; }
+  #save.saved::before { color: var(--ok); }
+  #save.saving::before { color: var(--warn); }
+  #save.error { color: var(--bad); }
+  #save.error::before { color: var(--bad); }
+  #plotwrap { flex: 1; position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
+  #note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+          color: var(--muted); pointer-events: none; text-align: center; padding: 16px; }
+  #keys { padding: 5px 14px; border-top: 1px solid var(--line); background: var(--panel); color: var(--muted);
+          font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #toast { position: fixed; bottom: 40px; right: 16px; padding: 7px 12px; border-radius: 6px;
+           background: var(--ink); color: var(--bg); opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: .92; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>FOSTER label review</h1>
+  <div id="subs"></div>
+</aside>
+<main>
+  <header id="top">
+    <b id="name" class="mono">–</b><span id="source"></span>
+    <nav id="tabs">
+      <button data-step="1">1 · Breathing</button>
+      <button data-step="2">2 · Heart sounds</button>
+    </nav>
+    <label class="tog" data-for="1"><input type="checkbox" id="t-pzt"> PZT <kbd>M</kbd></label>
+    <label class="tog" data-for="1"><input type="checkbox" id="t-raw"> raw ERB <kbd>R</kbd></label>
+    <label class="tog" data-for="2"><input type="checkbox" id="t-ecg"> ECG <kbd>C</kbd></label>
+    <label class="tog" data-for="2"><input type="checkbox" id="t-env"> Envelope <kbd>E</kbd></label>
+    <span class="spacer"></span>
+    <span id="cursor" class="mono"></span>
+    <button id="issues" title="jump to the next issue (J)">no issues</button>
+    <span id="save" class="saved">saved</span>
+  </header>
+  <div id="plotwrap"><canvas id="plot"></canvas><div id="note"></div></div>
+  <footer id="keys"></footer>
+</main>
+<div id="toast"></div>
+<script>
+"use strict";
+// Review the auto labels of one FOSTER subject in two steps: (1) breathing on the ERB,
+// (2) heart sounds on the PCG. Every edit saves the full event list (debounced).
+const $ = (s) => document.querySelector(s);
+const KINDS = { 1: ["inspiration", "expiration"], 2: ["S1", "S2"] };
+const STEPS = { 1: "respiration", 2: "heart" };
+const VIEW_S = { 1: 60, 2: 10 };          // default window per step, s
+const MIN_VIEW_S = 0.25;
+const PAD = { l: 40, r: 12, t: 8, b: 24 };
+const GAP = 10;                            // between panels
+const S = {
+  subs: [], sub: null, step: 1, source: "", seq: 0, busy: false,
+  resp: null, heart: null,                 // {erb, erb_raw, pzt} / {pcg, ecg, env}: {t0, fs, y: Float32Array}
+  events: [], cur: [], issues: [], flag: new Map(),   // cur: this step's events; flag: event -> issue kind
+  undo: [], sel: null, dragTo: null, mouse: null, views: {},
+  show: { pzt: false, raw: false, ecg: true, env: false },
+  dirty: false, jump: null,
+};
+const C = {};
+const cv = $("#plot"), ctx = cv.getContext("2d");
+
+// ---- helpers ----------------------------------------------------------------------------
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+function toast(text) {
+  const t = $("#toast"); t.textContent = text; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 2200);
+}
+const name3 = (n) => "sub" + String(n).padStart(3, "0");
+const round4 = (x) => Math.round(x * 1e4) / 1e4;
+const unpack = (d) => ({ t0: d.t0, fs: d.fs, y: Float32Array.from(d.y) });
+const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+function loadColors() {
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of ["ink", "muted", "line", "accent", "bad", "warn", "panel", "signal", "pzt", "raw", "env", "insp", "exp", "s1", "s2", "shade-insp", "shade-sys"]) {
+    C[k] = cs.getPropertyValue("--" + k).trim();
+  }
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { loadColors(); draw(); });
+loadColors();
+
+const ready = () => S.sub != null && (S.step === 1 ? S.resp : S.heart);
+function span() {
+  const s = S.step === 1 ? S.resp?.erb : S.heart?.pcg;
+  return s ? [s.t0, s.t0 + s.y.length / s.fs] : null;
+}
+function clampView(v) {
+  const [b0, b1] = span(), w = Math.min(v[1] - v[0], b1 - b0), x0 = Math.max(b0, Math.min(v[0], b1 - w));
+  return [x0, x0 + w];
+}
+const view = () => S.views[S.step];
+function setView(v) { S.views[S.step] = clampView(v); draw(); }
+function fit() { if (ready()) setView(span()); }
+function valueAt(s, t) {
+  const f = Math.min(Math.max((t - s.t0) * s.fs, 0), s.y.length - 1), i = Math.floor(f);
+  return s.y[i] + (s.y[Math.min(i + 1, s.y.length - 1)] - s.y[i]) * (f - i);
+}
+
+// ---- sidebar ----------------------------------------------------------------------------
+function renderSubs() {
+  $("#subs").innerHTML = S.subs.map((r) => `
+    <div class="sub${r.sub === S.sub ? " active" : ""}" data-sub="${r.sub}">
+      <span class="name">${name3(r.sub)}</span>
+      <span class="chip${r.respiration === "done" ? " done" : ""}" title="breathing">Resp ${r.respiration === "done" ? "✓" : "•"}</span>
+      <span class="chip${r.heart === "done" ? " done" : ""}" title="heart sounds">Heart ${r.heart === "done" ? "✓" : "•"}</span>
+      <span class="edited" title="edited">${r.edited ? "✎" : ""}</span>
+    </div>`).join("");
+  $(".sub.active")?.scrollIntoView({ block: "nearest" });
+}
+$("#subs").addEventListener("click", (e) => {
+  const row = e.target.closest(".sub");
+  if (row) openSub(+row.dataset.sub);
+});
+const row = (n = S.sub) => S.subs[n - 1];
+
+// ---- top bar, footer --------------------------------------------------------------------
+function renderTop() {
+  $("#name").textContent = S.sub ? name3(S.sub) : "–";
+  $("#source").textContent = S.sub ? S.source + " labels" : "";
+  document.querySelectorAll("#tabs button").forEach((b) => {
+    b.classList.toggle("on", +b.dataset.step === S.step);
+    b.classList.toggle("done", !!S.sub && row()[STEPS[b.dataset.step]] === "done");
+  });
+  document.querySelectorAll(".tog").forEach((l) => (l.hidden = +l.dataset.for !== S.step));
+  $("#t-pzt").checked = S.show.pzt; $("#t-raw").checked = S.show.raw; $("#t-ecg").checked = S.show.ecg; $("#t-env").checked = S.show.env;
+  const n = S.issues.length, b = $("#issues");
+  b.textContent = n ? `${n} issue${n > 1 ? "s" : ""}` : "no issues";
+  b.classList.toggle("has", n > 0);
+  const add = S.step === 1 ? "<kbd>I</kbd>/<kbd>O</kbd> add insp/exp (<kbd>⇧</kbd> no snap)"
+    : "<kbd>1</kbd>/<kbd>2</kbd> add S1/S2";
+  $("#keys").innerHTML = ["wheel zoom", "drag pan", "<kbd>F</kbd> fit", "click select", "drag or <kbd>←</kbd><kbd>→</kbd> move (<kbd>⇧</kbd> 100 ms, <kbd>⌥</kbd> 1 ms)",
+    add, "<kbd>X</kbd> delete", "<kbd>Z</kbd> undo", "<kbd>J</kbd>/<kbd>⇧J</kbd> issues", "<kbd>Tab</kbd> step",
+    "<kbd>⏎</kbd> done", "<kbd>U</kbd> pending", "<kbd>N</kbd>/<kbd>P</kbd> subject"].join(" · ");
+}
+function setSave(state, msg) {  // saved | unsaved | saving | error
+  const el = $("#save"); el.className = state === "unsaved" ? "saving" : state;
+  el.textContent = state === "error" ? "error: " + msg : state === "saved" ? "saved" : state + "…";
+}
+function setNote(text) { $("#note").textContent = text || ""; }
+
+// ---- loading ----------------------------------------------------------------------------
+async function openSub(n, step = 1) {
+  if (n < 1 || n > S.subs.length) return;
+  if (!(await flushSave())) return toast("save failed, staying on " + name3(S.sub));
+  const seq = ++S.seq;
+  Object.assign(S, { sub: n, step, events: [], cur: [], issues: [], flag: new Map(), undo: [], sel: null,
+                     dragTo: null, resp: null, heart: null, views: {}, jump: null, dirty: false });
+  renderSubs(); renderTop(); draw(); setSave("saved");
+  setNote(`Loading ${name3(n)}… (the first open of a subject builds its display cache, up to a minute)`);
+  try {
+    const [labels] = await Promise.all([api(`/api/subject/${n}/labels`), loadStep(step, seq)]);
+    if (seq !== S.seq) return;
+    S.events = labels.events.map((e) => ({ time_s: e.time_s, event: e.event }));
+    S.source = labels.source;
+    changed(false);
+  } catch (err) { if (seq === S.seq) setNote("Could not load: " + err.message); }
+}
+
+// Fetch the data a step needs once per subject (heart sounds are the big download).
+async function loadStep(step, seq = S.seq) {
+  const key = step === 1 ? "resp" : "heart";
+  if (!S[key]) {
+    const data = await api(`/api/subject/${S.sub}/${key}`);
+    if (seq !== S.seq) return;
+    S[key] = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, unpack(v)]));
+  }
+  if (!S.views[step]) {
+    const s = S[key][step === 1 ? "erb" : "pcg"];
+    S.views[step] = [s.t0, s.t0 + Math.min(VIEW_S[step], s.y.length / s.fs)];
+  }
+  if (S.step === step) { setNote(""); recompute(); renderTop(); draw(); }
+}
+
+async function enterStep(step) {
+  if (!S.sub || step === S.step) return;
+  S.step = step; S.sel = null; S.jump = null;
+  recompute(); renderTop(); draw();
+  if (!(step === 1 ? S.resp : S.heart)) {
+    setNote("Loading…");
+    const seq = S.seq;
+    try { await loadStep(step); } catch (err) { if (seq === S.seq) setNote("Could not load: " + err.message); }
+  }
+}
+
+// ---- events: derived state, edits, undo, saving -----------------------------------------
+function recompute() {
+  S.cur = S.events.filter((e) => KINDS[S.step].includes(e.event));
+  S.issues = findIssues(S.cur, S.step);
+  S.flag = new Map();
+  for (const is of [...S.issues].reverse()) for (const e of is.evs) S.flag.set(e, is.kind);  // sequence wins
+}
+
+function findIssues(cur, step) {
+  const out = [];
+  for (let i = 1; i < cur.length; i++) {
+    if (cur[i].event === cur[i - 1].event) {
+      out.push({ t: cur[i].time_s, kind: "seq", evs: [cur[i - 1], cur[i]], msg: `two ${cur[i].event} in a row` });
+    }
+  }
+  if (step === 2) {  // S1→S1 interval more than 30% off the median of its ±10 neighbours
+    const s1 = cur.filter((e) => e.event === "S1"), d = s1.slice(1).map((e, i) => e.time_s - s1[i].time_s);
+    d.forEach((di, i) => {
+      const nb = [...d.slice(Math.max(0, i - 10), i), ...d.slice(i + 1, i + 11)];
+      if (nb.length < 3) return;
+      const m = median(nb);
+      if (Math.abs(di - m) > 0.3 * m) {
+        out.push({ t: s1[i + 1].time_s, kind: "interval", evs: [s1[i], s1[i + 1]],
+                   msg: `S1–S1 interval ${di.toFixed(2)} s vs median ${m.toFixed(2)} s` });
+      }
+    });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+// Call before mutating S.events. Repeated calls with the same key (e.g. nudging one mark) share one undo step.
+let lastUndo = { key: null, at: 0 };
+function snapshot(key = null) {
+  const now = Date.now();
+  if (key !== null && key === lastUndo.key && now - lastUndo.at < 800) { lastUndo.at = now; return; }
+  lastUndo = { key, at: now };
+  S.undo.push(S.events.map((e) => ({ ...e })));
+  if (S.undo.length > 50) S.undo.shift();
+}
+function changed(save = true) {
+  S.events.sort((a, b) => a.time_s - b.time_s);
+  recompute(); renderTop(); draw();
+  if (save) scheduleSave();
+}
+function addEvent(kind, t) {
+  const [b0, b1] = span();
+  snapshot();
+  S.sel = { time_s: round4(Math.min(Math.max(t, b0), b1)), event: kind };
+  S.events.push(S.sel);
+  changed();
+}
+function nudge(dt) {
+  if (!S.sel) return toast("click a mark to select it first");
+  const [b0, b1] = span();
+  snapshot(S.sel);
+  S.sel.time_s = round4(Math.min(Math.max(S.sel.time_s + dt, b0), b1));
+  changed();
+}
+function deleteSel() {
+  if (!S.sel) return toast("click a mark to select it first");
+  snapshot();
+  S.events.splice(S.events.indexOf(S.sel), 1);
+  S.sel = null; changed();
+}
+function undo() {
+  const prev = S.undo.pop();
+  if (!prev) return toast("nothing to undo");
+  lastUndo = { key: null, at: 0 };
+  S.events = prev; S.sel = null; changed();
+}
+
+// Nearest local min (inspiration) or max (expiration) of the displayed ERB within ±0.5 s.
+function snapTo(kind, t) {
+  const s = S.resp?.erb;
+  if (!s) return t;
+  const sign = kind === "inspiration" ? 1 : -1, ti = (t - s.t0) * s.fs;
+  const lo = Math.max(1, Math.ceil(ti - 0.5 * s.fs)), hi = Math.min(s.y.length - 2, Math.floor(ti + 0.5 * s.fs));
+  let best = -1;
+  for (let i = lo; i <= hi; i++) {
+    const a = sign * s.y[i - 1], b = sign * s.y[i], c = sign * s.y[i + 1];
+    if (b <= a && b < c && (best < 0 || Math.abs(i - ti) < Math.abs(best - ti))) best = i;
+  }
+  return best < 0 ? t : s.t0 + best / s.fs;
+}
+function addAtCursor(kind, snap) {
+  if (!ready()) return;
+  const t = S.mouse ? S.mouse.t : (view()[0] + view()[1]) / 2;
+  addEvent(kind, snap ? snapTo(kind, t) : t);
+}
+
+let saving = null;
+function scheduleSave() {
+  S.dirty = true; setSave("unsaved");
+  clearTimeout(S.saveTimer); S.saveTimer = setTimeout(flushSave, 400);
+}
+// Resolves true when everything is on disk. Never leaves a subject with unsaved edits.
+async function flushSave() {
+  clearTimeout(S.saveTimer);
+  while (saving) await saving;
+  if (!S.dirty) return true;
+  S.dirty = false; setSave("saving");
+  const sub = S.sub, events = S.events.map(({ time_s, event }) => ({ time_s, event }));
+  let ok = true;
+  saving = api(`/api/subject/${sub}/labels`, { events }).then(() => {
+    if (row(sub)) row(sub).edited = true;
+    S.source = "reviewed"; renderSubs(); renderTop();
+    setSave(S.dirty ? "unsaved" : "saved");
+  }, (err) => { ok = false; S.dirty = true; setSave("error", err.message); });
+  await saving; saving = null;
+  return ok && (!S.dirty || flushSave());
+}
+
+async function setStepStatus(status) {
+  const step = STEPS[S.step], sub = S.sub;  // before any await: the view may change meanwhile
+  if (!(await flushSave())) { toast("save failed"); return false; }
+  try {
+    await api(`/api/subject/${sub}/status`, { step, status });
+  } catch (err) { toast(err.message); return false; }
+  row(sub)[step] = status;
+  if (status === "done") row(sub).edited = true;
+  renderSubs(); renderTop();
+  return true;
+}
+async function markDone() {
+  if (S.busy || !S.sub) return;
+  S.busy = true;  // one Enter at a time: a second one must not mark the next subject
+  try {
+    if (!(await setStepStatus("done"))) return;
+    if (S.step === 1) return await enterStep(2);
+    const order = [...S.subs.slice(S.sub), ...S.subs.slice(0, S.sub - 1)];  // after this one, wrapping
+    const next = order.find((r) => r.respiration !== "done" || r.heart !== "done");
+    if (next) await openSub(next.sub, 1); else toast("all subjects are done");
+  } finally { S.busy = false; }
+}
+async function markPending() {
+  if (S.busy || !S.sub) return;
+  S.busy = true;
+  try { if (await setStepStatus("pending")) toast(`${STEPS[S.step]} back to pending`); } finally { S.busy = false; }
+}
+
+// ---- issues -----------------------------------------------------------------------------
+function jumpIssue(dir) {
+  if (!ready()) return;
+  if (!S.issues.length) return toast("no issues");
+  const v = view(), w = v[1] - v[0];
+  const at = S.jump && S.jump.view === v ? S.jump.t : (v[0] + v[1]) / 2;  // continue from the last jump
+  const pick = dir > 0 ? S.issues.find((i) => i.t > at + 1e-4) : [...S.issues].reverse().find((i) => i.t < at - 1e-4);
+  const is = pick || (dir > 0 ? S.issues[0] : S.issues[S.issues.length - 1]);
+  if (!pick) toast("wrapped around");
+  S.views[S.step] = clampView([is.t - w / 2, is.t + w / 2]);
+  S.jump = { t: is.t, view: S.views[S.step] };
+  toast(`${is.msg} @ ${is.t.toFixed(2)} s`);
+  draw();
+}
+
+// ---- drawing ----------------------------------------------------------------------------
+let raf = 0;
+function draw() { if (!raf) raf = requestAnimationFrame(paint); }
+
+// Min/max per pixel column (the PCG is spiky: a plain stride would alias); a line when zoomed in.
+function trace(s, p, X, x0, x1, color, width) {
+  const n = s.y.length, i0 = Math.max(0, Math.floor((x0 - s.t0) * s.fs) - 1), i1 = Math.min(n - 1, Math.ceil((x1 - s.t0) * s.fs) + 1);
+  if (i1 <= i0) return;
+  const px0 = Math.floor(X(Math.max(x0, s.t0 + i0 / s.fs))), px1 = Math.ceil(X(s.t0 + i1 / s.fs)), cols = px1 - px0;
+  const spp = (i1 - i0) / Math.max(cols, 1);
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.beginPath();
+  if (spp < 16) {  // few enough samples to draw them all as a line: no aliasing possible
+    for (let i = i0; i <= i1; i++) { const x = X(s.t0 + i / s.fs), y = p.Y(s.y[i]); i === i0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+  } else {
+    for (let c = 0; c < cols; c++) {
+      const a = i0 + Math.floor(c * spp), b = Math.min(i1, i0 + Math.floor((c + 1) * spp));
+      let lo = Infinity, hi = -Infinity, iLo = a, iHi = a;
+      for (let i = a; i <= b; i++) { const v = s.y[i]; if (v < lo) { lo = v; iLo = i; } if (v > hi) { hi = v; iHi = i; } }
+      const x = px0 + c + 0.5, [u, v] = iLo < iHi ? [lo, hi] : [hi, lo];
+      c === 0 ? ctx.moveTo(x, p.Y(u)) : ctx.lineTo(x, p.Y(u));
+      ctx.lineTo(x, p.Y(v));
+    }
+  }
+  ctx.stroke();
+}
+
+function extent(s, x0, x1) {
+  const i0 = Math.max(0, Math.floor((x0 - s.t0) * s.fs)), i1 = Math.min(s.y.length - 1, Math.ceil((x1 - s.t0) * s.fs));
+  let lo = Infinity, hi = -Infinity;
+  for (let i = i0; i <= i1; i++) { const v = s.y[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+  return lo > hi ? [-1, 1] : [lo, hi];
+}
+
+const tOf = (e) => (e === S.sel && S.dragTo != null ? S.dragTo : e.time_s);
+const EVT_COLOR = () => ({ inspiration: C.insp, expiration: C.exp, S1: C.s1, S2: C.s2 });
+
+function panelDefs() {
+  if (S.step === 1) {
+    const series = [];
+    if (S.show.raw) series.push({ s: S.resp.erb_raw, color: C.raw, w: 0.8, alpha: 0.55, overlay: true });  // under the ERB, same scale, may clip
+    series.push({ s: S.resp.erb, color: C.signal, w: 1.4 });
+    if (S.show.pzt) series.push({ s: S.resp.pzt, color: C.pzt, w: 1, overlay: true });  // scaled by the ERB, may clip
+    return [{ id: "erb", title: "ERB (z)", h: 1, series, legend: [["ERB", C.signal], ...(S.show.raw ? [["raw ERB", C.raw]] : []), ...(S.show.pzt ? [["PZT", C.pzt]] : [])] }];
+  }
+  const defs = [{ id: "pcg", title: "PCG", h: 2, cap: 4, series: [{ s: S.heart.pcg, color: C.signal, w: 1 }],
+                  legend: [["PCG", C.signal], ...(S.show.env ? [["Springer envelope", C.env]] : [])] }];
+  if (S.show.ecg) defs.push({ id: "ecg", title: "ECG (z)", h: 1, series: [{ s: S.heart.ecg, color: C.signal, w: 1 }], legend: [["ECG", C.signal]] });
+  return defs;
+}
+
+function paint() {
+  raf = 0;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  S.L = null;
+  if (!ready() || !S.views[S.step]) return;
+  const [x0, x1] = view(), plotW = W - PAD.l - PAD.r, X = (t) => PAD.l + (t - x0) / (x1 - x0) * plotW;
+  const defs = panelDefs(), total = H - PAD.t - PAD.b - GAP * (defs.length - 1), wsum = defs.reduce((a, d) => a + d.h, 0);
+  let y = PAD.t;
+  for (const p of defs) {
+    p.y = y; p.height = total * p.h / wsum; y += p.height + GAP;
+    let lo = Infinity, hi = -Infinity;
+    for (const { s, overlay } of p.series) if (!overlay) { const [a, b] = extent(s, x0, x1); lo = Math.min(lo, a); hi = Math.max(hi, b); }
+    if (p.cap) { const m = Math.min(p.cap, Math.max(Math.abs(lo), Math.abs(hi), 0.5)); lo = -m; hi = m; }
+    const pad = (hi - lo || 1) * 0.06; lo -= pad; hi += pad;
+    p.Y = (v) => p.y + p.height - (v - lo) / (hi - lo) * p.height;
+  }
+  const axisY = y - GAP;
+  S.L = { x0, x1, plotW, W, top: PAD.t, bottom: axisY };
+  ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+
+  for (const p of defs) { ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.strokeRect(PAD.l + 0.5, p.y + 0.5, plotW - 1, p.height - 1); }
+
+  // phase shading: inspiration onset -> next expiration onset (step 1), S1 -> next S2 = systole (step 2)
+  const [from, to, shade] = S.step === 1 ? ["inspiration", "expiration", C["shade-insp"]] : ["S1", "S2", C["shade-sys"]];
+  ctx.fillStyle = shade;
+  for (let i = 0; i + 1 < S.cur.length && plotW / (x1 - x0) >= 6; i++) {  // a wash when zoomed far out
+    if (S.cur[i].event !== from || S.cur[i + 1].event !== to) continue;
+    const a = Math.max(X(tOf(S.cur[i])), PAD.l), b = Math.min(X(tOf(S.cur[i + 1])), W - PAD.r);
+    if (b > a) for (const p of defs) ctx.fillRect(a, p.y, b - a, p.height);
+  }
+
+  for (const p of defs) {
+    ctx.save(); ctx.beginPath(); ctx.rect(PAD.l, p.y, plotW, p.height); ctx.clip();
+    for (const { s, color, w, alpha = 1 } of p.series) { ctx.globalAlpha = alpha; trace(s, p, X, x0, x1, color, w); }
+    ctx.globalAlpha = 1;
+    if (p.id === "pcg" && S.show.env) {  // z-scored envelope, drawn on its own scale over the PCG
+      const env = { Y: (v) => p.y + p.height - (v + 1.5) / 8 * p.height };
+      ctx.globalAlpha = 0.85; trace(S.heart.env, env, X, x0, x1, C.env, 1.6); ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+    ctx.fillStyle = C.muted; ctx.save(); ctx.translate(14, p.y + p.height / 2); ctx.rotate(-Math.PI / 2);
+    ctx.textAlign = "center"; ctx.fillText(p.title, 0, 0); ctx.restore();
+    ctx.textAlign = "left"; let lx = PAD.l + 8;
+    for (const [text, color] of p.legend) { ctx.fillStyle = color; ctx.fillText(text, lx, p.y + 14); lx += ctx.measureText(text).width + 14; }
+  }
+
+  // marks: a line through every panel; step 1 adds ▲ (inspiration, under the curve) and ▼ (expiration, over it)
+  const colors = EVT_COLOR(), pxPerS = plotW / (x1 - x0), erb = S.step === 1 ? S.resp.erb : null;
+  ctx.save(); ctx.beginPath(); ctx.rect(PAD.l, PAD.t, plotW, axisY - PAD.t); ctx.clip();
+  for (const e of S.cur) {
+    const t = tOf(e), x = X(t);
+    if (x < PAD.l - 8 || x > W - PAD.r + 8) continue;
+    const sel = e === S.sel, flag = S.flag.get(e);
+    const color = sel ? C.accent : flag ? (flag === "seq" ? C.bad : C.warn) : colors[e.event];
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = sel ? 2.5 : 1.25;
+    ctx.globalAlpha = sel || flag ? 1 : Math.min(0.7, Math.max(0.2, pxPerS / 12));  // fainter when zoomed far out
+    ctx.beginPath(); ctx.moveTo(x, PAD.t); ctx.lineTo(x, axisY); ctx.stroke();
+    if (erb && pxPerS >= 3) {
+      const up = e.event === "inspiration", yv = defs[0].Y(valueAt(erb, t)), r = sel ? 6 : 5, tip = up ? yv + 3 : yv - 3, base = up ? tip + 2 * r : tip - 2 * r;
+      ctx.beginPath(); ctx.moveTo(x, tip); ctx.lineTo(x - r, base); ctx.lineTo(x + r, base); ctx.closePath(); ctx.fill();
+    } else if (pxPerS > 100 || flag || sel) {
+      ctx.textAlign = "left"; ctx.fillText(e.event, x + 3, axisY - 4);
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+
+  if (S.mouse && S.mouse.x >= PAD.l && S.mouse.x <= W - PAD.r) {  // cursor guide: where I/O/1/2 will add
+    ctx.strokeStyle = C.muted; ctx.globalAlpha = 0.5; ctx.setLineDash([2, 3]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(S.mouse.x + 0.5, PAD.t); ctx.lineTo(S.mouse.x + 0.5, axisY); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+
+  ctx.fillStyle = C.muted; ctx.textAlign = "center";
+  const step = niceStep((x1 - x0) / 10), dec = Math.max(0, -Math.floor(Math.log10(step)));
+  for (let t = Math.ceil(x0 / step) * step; t <= x1; t += step) {
+    const x = X(t); ctx.fillRect(Math.round(x), axisY, 1, 4); ctx.fillText(t.toFixed(dec), x, axisY + 17);
+  }
+  ctx.textAlign = "left";
+}
+
+function niceStep(raw) {
+  const p = 10 ** Math.floor(Math.log10(raw)), n = raw / p;
+  return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * p;
+}
+
+// ---- mouse ------------------------------------------------------------------------------
+const pos = (e) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+const timeAt = (px) => S.L.x0 + (px - PAD.l) / S.L.plotW * (S.L.x1 - S.L.x0);
+
+// the mark of this step nearest to the pointer, within 6 px
+function hit(p) {
+  const L = S.L;
+  if (!L || p.y < L.top || p.y > L.bottom) return null;
+  let best = null, bd = 6.0001;
+  for (const e of S.cur) {
+    const d = Math.abs(PAD.l + (tOf(e) - L.x0) / (L.x1 - L.x0) * L.plotW - p.x);
+    if (d < bd) { bd = d; best = e; }
+  }
+  return best;
+}
+
+let drag = null;
+cv.addEventListener("wheel", (e) => {
+  if (!ready() || !S.L) return;
+  e.preventDefault();
+  const [x0, x1] = view(), p = pos(e);
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {  // trackpad swipe: pan
+    const dt = e.deltaX / S.L.plotW * (x1 - x0);
+    return setView([x0 + dt, x1 + dt]);
+  }
+  const at = timeAt(p.x), [b0, b1] = span(), w = Math.min(Math.max((x1 - x0) * Math.exp(e.deltaY * 0.0015), MIN_VIEW_S), b1 - b0), f = (at - x0) / (x1 - x0);
+  setView([at - f * w, at - f * w + w]);
+}, { passive: false });
+
+cv.addEventListener("mousedown", (e) => {
+  if (!ready() || !S.L || e.button !== 0) return;
+  const p = pos(e), h = hit(p);
+  if (h) { S.sel = h; drag = { mode: "mark", x: e.clientX, moved: false }; draw(); return; }
+  drag = { mode: "pan", x: e.clientX, view: view(), moved: false };
+  cv.style.cursor = "grabbing";
+});
+window.addEventListener("mousemove", (e) => {
+  if (!S.L) return;
+  const p = pos(e), inside = e.target === cv;
+  if (inside) { S.mouse = { x: p.x, y: p.y, t: timeAt(p.x) }; $("#cursor").textContent = S.mouse.t.toFixed(3) + " s"; }
+  if (!drag) {
+    if (inside) cv.style.cursor = hit(p) ? "ew-resize" : "grab";
+    return inside ? draw() : undefined;
+  }
+  if (Math.abs(e.clientX - drag.x) > 3) drag.moved = true;
+  if (!drag.moved) return;
+  if (drag.mode === "mark") S.dragTo = Math.min(Math.max(timeAt(p.x), span()[0]), span()[1]);
+  else {
+    const [x0, x1] = drag.view, dt = (e.clientX - drag.x) / S.L.plotW * (x1 - x0);
+    S.views[S.step] = clampView([x0 - dt, x1 - dt]);
+  }
+  draw();
+});
+cv.addEventListener("mouseleave", () => { S.mouse = null; $("#cursor").textContent = ""; draw(); });
+window.addEventListener("mouseup", () => {
+  const d = drag; drag = null; cv.style.cursor = "grab";
+  if (!d) return;
+  if (d.mode === "mark" && d.moved && S.dragTo != null && S.sel) {
+    snapshot(); S.sel.time_s = round4(S.dragTo); S.dragTo = null; changed();
+  } else if (d.mode === "pan" && !d.moved) S.sel = null;
+  S.dragTo = null; draw();
+});
+cv.addEventListener("dblclick", fit);
+window.addEventListener("resize", draw);
+
+// ---- keyboard ---------------------------------------------------------------------------
+window.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || !S.subs.length) return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (e.repeat && !k.startsWith("Arrow")) { e.preventDefault(); return; }
+  const dt = e.shiftKey ? 0.1 : e.altKey ? 0.001 : 0.01;
+  switch (k) {
+    case "ArrowLeft": nudge(-dt); break;
+    case "ArrowRight": nudge(dt); break;
+    case "Tab": enterStep(S.step === 1 ? 2 : 1); break;
+    case "Enter": markDone(); break;
+    case "u": markPending(); break;
+    case "n": openSub(S.sub + 1); break;
+    case "p": openSub(S.sub - 1); break;
+    case "f": fit(); break;
+    case "j": jumpIssue(e.shiftKey ? -1 : 1); break;
+    case "x": case "Delete": deleteSel(); break;
+    case "z": undo(); break;
+    case "Escape": S.sel = null; draw(); break;
+    case "i": if (S.step === 1) addAtCursor("inspiration", !e.shiftKey); break;
+    case "o": if (S.step === 1) addAtCursor("expiration", !e.shiftKey); break;
+    case "1": if (S.step === 2) addAtCursor("S1", false); break;
+    case "2": if (S.step === 2) addAtCursor("S2", false); break;
+    case "m": if (S.step === 1) { S.show.pzt = !S.show.pzt; renderTop(); draw(); } break;
+    case "r": if (S.step === 1) { S.show.raw = !S.show.raw; renderTop(); draw(); } break;
+    case "c": if (S.step === 2) { S.show.ecg = !S.show.ecg; renderTop(); draw(); } break;
+    case "e": if (S.step === 2) { S.show.env = !S.show.env; renderTop(); draw(); } break;
+    default: return;
+  }
+  e.preventDefault();
+});
+document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => enterStep(+b.dataset.step)));
+for (const [id, key] of [["t-pzt", "pzt"], ["t-raw", "raw"], ["t-ecg", "ecg"], ["t-env", "env"]]) {
+  $("#" + id).onchange = (e) => { S.show[key] = e.target.checked; e.target.blur(); draw(); };
+}
+$("#issues").onclick = () => jumpIssue(1);
+window.addEventListener("beforeunload", (e) => { if (S.dirty) e.preventDefault(); });
+
+// ---- start ------------------------------------------------------------------------------
+(async () => {
+  try {
+    S.subs = await api("/api/subjects");
+    renderTop();
+    const first = S.subs.find((r) => r.respiration !== "done" || r.heart !== "done") || S.subs[0];
+    await openSub(first.sub, 1);
+  } catch (err) { setNote("Could not reach the server: " + err.message); }
+})();
+</script>
+</body>
+</html>
