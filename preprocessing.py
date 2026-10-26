@@ -3,7 +3,7 @@ provided by FOSTER authors."""
 
 import numpy as np
 import pandas as pd
-from scipy.signal import butter, convolve, filtfilt
+from scipy.signal import butter, filtfilt, oaconvolve
 
 
 def preprocess_subject(subject: int, params_filename: str, data_dir: str) -> None:
@@ -204,8 +204,10 @@ def _s_golay_filter_matlab(x, order, frame_length) -> np.array:
     # Convolution is along axis 0.
     #
     # scipy's convolution convention is equivalent to MATLAB conv
-    # when using the same coefficient ordering.
-    y = convolve(x2, coeff[:, None], mode="same", method="direct")
+    # when using the same coefficient ordering. oaconvolve gives the same
+    # "same" output as a direct convolution (to ~1e-14 of the signal range),
+    # in under a second instead of minutes for the multi-thousand-tap kernels.
+    y = oaconvolve(x2, coeff[:, None], mode="same", axes=0)
 
     # ------------------------------------------------------------
     # Beginning transient
