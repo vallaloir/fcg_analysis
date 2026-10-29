@@ -12,3 +12,6 @@ wheels/
 # Datasets
 FOSTER_dataset_CSV
 FOSTER/
+
+# Training runs
+soter_experiments/runs/

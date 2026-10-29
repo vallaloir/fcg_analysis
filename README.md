@@ -6,6 +6,14 @@
 2. Run `uv sync` to get the expected environment.
 3. Run `uv run <filename> <param1> <param2> ... <param n>` to run a given file.
 
+
+MOMENT and SOTER require incompatible Transformers versions, so their dependencies are in mutually exclusive groups. Select the environment with `uv sync --group moment` or `uv sync --group soter`, and include the same group when running model-specific code:
+
+```bash
+uv run --group moment python <filename> <arguments>
+uv run --group soter python <filename> <arguments>
+```
+
 ## GROUND-TRUTH LABELS
 
 Onset labels for the FOSTER recordings (`S1`, `S2`, `inspiration`, `expiration`): generated automatically, then checked by hand in a review tool. Run every command below from the repo root.
@@ -114,8 +122,62 @@ Added marks go at the mouse position, or at the centre of the view if the pointe
 - Auto labels in `ground_truth/labels/` are never modified, and rerunning `make_labels` overwrites only `labels/`.
 - Downstream code should use `labels_reviewed/subXXX.csv` when it exists, and fall back to `labels/subXXX.csv` otherwise.
 
+## SOTER EXPERIMENTS
+
+> **Prototype:** this is vibe-coded version for testing the training pipeline. It uses standalone preprocessing and data-loading code and is not yet integrated with the project’s preprocessing pipeline or dataloader.
+
+`soter_experiments/train_temporal_head.py` trains a small 1D CNN on frozen SOTER temporal features to predict S1/S2 event scores at each sample. The cardiac preset filters PZT to 30–300 Hz, resamples to 1 kHz, applies training-only MinMax normalization, and uses overlapping 512-sample windows with Gaussian targets centred on the reviewed event timestamps.
+
+This is an initial training scaffold: it saves a head checkpoint, loss history, run configuration, and a prediction preview. Full-recording prediction aggregation and event-level evaluation are not yet implemented.
+
+### Setup
+
+Clone the SOTER source separately and download its pretrained checkpoint:
+
+```bash
+git clone https://github.com/SII-fkchen/SOTER.git /path/to/SOTER
+
+uv sync --group soter
+uv run --group soter hf download SII-fkchen/SOTER \
+  config.json model.safetensors
+```
+
+The download command prints the cached checkpoint directory. Use that directory for `--checkpoint`, and the cloned repository root for `--soter-repo`.
+
+### Manifest
+
+Create `soter_experiments/manifest.csv` with one row per recording:
+
+```csv
+participant_id,signal_csv,label_csv,split
+sub003,../FOSTER/FOSTER_dataset_CSV/sub003.csv,../ground_truth/labels_reviewed/sub003.csv,train
+sub004,../FOSTER/FOSTER_dataset_CSV/sub004.csv,../ground_truth/labels_reviewed/sub004.csv,train
+sub040,../FOSTER/FOSTER_dataset_CSV/sub040.csv,../ground_truth/labels_reviewed/sub040.csv,val
+```
+
+Paths are relative to the manifest. Participants must not appear in multiple splits. The example split is for debugging only.
+
+### Run a pipeline check
+
+```bash
+uv run --group soter python soter_experiments/train_temporal_head.py \
+  --manifest soter_experiments/manifest.csv \
+  --soter-repo /path/to/SOTER \
+  --checkpoint /path/to/cached/checkpoint \
+  --task cardiac \
+  --epochs 2 \
+  --max-batches 5 \
+  --batch-size 2 \
+  --device cpu \
+  --out soter_experiments/runs/cardiac_debug
+```
+
+Remove `--max-batches` to process all available windows. Keep downloaded checkpoints and generated run outputs out of Git.
+
 ## FOR CONTRIBUTORS
 
 Install the recommended Ruff extension (charliermarsh.ruff) for linting and formatting and it is set so that it does it automatically on save.
 
 Run `uv add <package>` to install a new package and `uv remove <package>` to uninstall it.
+
+For model-specific dependencies, use `uv add --group soter <package>` or `uv add --group moment <package>`. Keep shared dependencies in the main project dependencies.
