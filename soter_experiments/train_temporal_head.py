@@ -11,22 +11,35 @@ import sys
 
 import numpy as np
 import pandas as pd
-from scipy.signal import butter, resample_poly, sosfiltfilt
+from scipy.signal import resample_poly
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
+# Support both direct script execution and importing as a module.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+from preprocessing import extract_FCG_components
+
 TASKS = {
-    'cardiac': dict(events=['S1', 'S2'], fs=1000., low=30., high=300., sigma=.020),
-    'respiration': dict(events=['inspiration', 'expiration'], fs=20., low=.05, high=2., sigma=.100),
+    'cardiac': dict(events=['S1', 'S2'], component='HS_PZT', fs=1000., sigma=.020),
+    'respiration': dict(events=['inspiration', 'expiration'], component='FRG_PZT', fs=20., sigma=.100),
 }
 
 
-def read_record(row, args):
-    """Offline preprocessing. Times and annotation times must share an origin."""
-    frame = pd.read_csv(row.signal_csv, usecols=[args.time_col, *args.channels])
+def read_record(row, args, sg_params):
+    """Extract FOSTER PZT components, then resample on the original time axis."""
+    participant = str(row.participant_id)
+    if not participant.startswith('sub') or not participant[3:].isdigit():
+        raise ValueError(f'Expected FOSTER participant_id subXXX, got {participant!r}')
+    params = sg_params.loc[sg_params['#ID sub'] == int(participant[3:])]
+    if len(params) != 1:
+        raise ValueError(f'{participant}: expected exactly one row in {args.parameters_file}')
+    sg_order = int(params.iloc[0]['SG ord'])
+    sg_frame = float(params.iloc[0]['SG fram'])
+    frame = pd.read_csv(row.signal_csv, usecols=[args.time_col, 'PZT'])
     t = frame[args.time_col].to_numpy(dtype=np.float64) * args.time_scale
-    x = frame[args.channels].to_numpy(dtype=np.float64)
+    x = frame['PZT'].to_numpy(dtype=np.float64)
     if len(t) < 10 or not np.isfinite(t).all() or not np.isfinite(x).all():
         raise ValueError(f'{row.signal_csv}: short/nonfinite recording; clean it first')
     dt = np.diff(t)
@@ -35,11 +48,16 @@ def read_record(row, args):
     raw_fs = 1 / np.median(dt)
     if np.max(np.abs(dt - 1 / raw_fs)) > .05 / raw_fs:
         raise ValueError('This starter expects regular sampling; handle gaps first')
-    if not 0 < args.low < args.high < min(raw_fs, args.fs) / 2:
-        raise ValueError('Require 0 < low < high < both raw and output Nyquist')
-    # Offline, zero-phase filtering; this is not a streaming implementation.
-    sos = butter(4, [args.low, args.high], btype='bandpass', fs=raw_fs, output='sos')
-    x = sosfiltfilt(sos, x, axis=0)
+    if raw_fs <= 600:
+        raise ValueError('FOSTER preprocessing requires native sampling above 600 Hz (300 Hz notch)')
+    if args.task == 'cardiac' and args.fs <= 400:
+        raise ValueError('HS_PZT extends to 200 Hz; use --fs greater than 400 Hz')
+    # Same extraction and rounded native rate as preprocess_subject(), but only
+    # read/process PZT. Keep preprocessing.py unchanged and avoid a second bandpass.
+    components = extract_FCG_components(x, round(raw_fs), sg_order, sg_frame)
+    x = components[3 if args.task == 'cardiac' else 4][:, None]
+    if x.shape != (len(t), 1) or not np.isfinite(x).all():
+        raise ValueError(f'{participant}: invalid {TASKS[args.task]["component"]} output')
     ratio = Fraction(args.fs / raw_fs).limit_denominator(100000)
     actual_fs = raw_fs * ratio.numerator / ratio.denominator
     if abs(actual_fs - args.fs) > 1e-5 * args.fs:
@@ -61,7 +79,8 @@ def read_record(row, args):
     if unknown:
         print(f'Ignoring other event types in {row.label_csv}: {sorted(unknown)}')
     events = {e: np.sort(times[labels.event.to_numpy() == e]) for e in args.events}
-    return dict(id=str(row.participant_id), split=row.split, x=x, t=t_new, events=events)
+    return dict(id=participant, split=row.split, x=x, t=t_new, events=events,
+                sg_order=sg_order, sg_frame_seconds=sg_frame)
 
 
 def targets(t, events, sigma):
@@ -196,7 +215,9 @@ def main(args):
         if manifest[col].duplicated().any():
             raise ValueError(f'Duplicate {col} in manifest')
     # No test recording is loaded or used for normalization/checkpoint selection.
-    records = [read_record(row, args) for row in manifest.itertuples() if row.split != 'test']
+    args.parameters_file = str(Path(args.parameters_file).resolve())
+    sg_params = pd.read_excel(args.parameters_file)
+    records = [read_record(row, args, sg_params) for row in manifest.itertuples() if row.split != 'test']
     training = [r for r in records if r['split'] == 'train']
     lo = np.min(np.stack([r['x'].min(axis=0) for r in training]), axis=0)
     hi = np.max(np.stack([r['x'].max(axis=0) for r in training]), axis=0)
@@ -222,6 +243,10 @@ def main(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     metadata = dict(vars(args), minimum=lo.tolist(), scale=scale.tolist(), feature_dim=h.shape[-1],
+                    preprocessing=dict(source='preprocessing.extract_FCG_components',
+                                       component=TASKS[args.task]['component'],
+                                       subject_parameters={r['id']: dict(order=r['sg_order'],
+                                           frame_seconds=r['sg_frame_seconds']) for r in records}),
                     participants={s: manifest.loc[manifest.split==s, 'participant_id'].tolist()
                                   for s in ['train','val','test']})
     (out/'config.json').write_text(json.dumps(metadata, indent=2))
@@ -303,10 +328,11 @@ def parser():
     p.add_argument('--soter-repo')
     p.add_argument('--checkpoint', help='Local directory containing config.json and model.safetensors')
     p.add_argument('--task', choices=TASKS, default='cardiac')
-    p.add_argument('--channels', nargs='+', default=['PZT'])
+    p.add_argument('--parameters-file', default=str(PROJECT_ROOT / 'Info_SG_foster.xlsx'),
+                   help='FOSTER subject-specific Savitzky-Golay parameters')
     p.add_argument('--time-col', default='Time')
     p.add_argument('--time-scale', type=float, default=1., help='Multiply raw Time to get seconds; labels already use seconds')
-    for key in ['fs', 'low', 'high', 'sigma']:
+    for key in ['fs', 'sigma']:
         p.add_argument('--'+key, type=float)
     p.add_argument('--window', type=int, default=512)
     p.add_argument('--stride', type=int, default=256)
@@ -332,7 +358,7 @@ if __name__ == '__main__':
             p.error('--manifest, --soter-repo, and --checkpoint are required')
         defaults = TASKS[a.task]
         a.events = defaults['events']
-        for name in ['fs', 'low', 'high', 'sigma']:
+        for name in ['fs', 'sigma']:
             if getattr(a, name) is None:
                 setattr(a, name, defaults[name])
         if not 1 <= a.stride <= a.window <= 512:

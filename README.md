@@ -124,9 +124,16 @@ Added marks go at the mouse position, or at the centre of the view if the pointe
 
 ## SOTER EXPERIMENTS
 
-> **Prototype:** this is vibe-coded version for testing the training pipeline. It uses standalone preprocessing and data-loading code and is not yet integrated with the project’s preprocessing pipeline or dataloader.
+> **Prototype:** this is an initial training pipeline. It imports component extraction from `preprocessing.py`; manifest loading and windowing remain specific to this experiment.
 
-`soter_experiments/train_temporal_head.py` trains a small 1D CNN on frozen SOTER temporal features to predict S1/S2 event scores at each sample. The cardiac preset filters PZT to 30–300 Hz, resamples to 1 kHz, applies training-only MinMax normalization, and uses overlapping 512-sample windows with Gaussian targets centred on the reviewed event timestamps.
+`soter_experiments/train_temporal_head.py` trains a small 1D CNN on frozen SOTER temporal features to predict event scores at each sample. Both tasks use PZT only and call `extract_FCG_components` from the unchanged `preprocessing.py`, using each participant's Savitzky–Golay parameters from `Info_SG_foster.xlsx`:
+
+- `--task cardiac`: select `HS_PZT` (30–200 Hz heart-sound component), then resample to 1 kHz.
+- `--task respiration`: select `FRG_PZT` (the extracted force respirogram), then resample to 20 Hz.
+
+Extraction runs at the native sampling rate, including the shared 50 Hz harmonic removal. Polyphase resampling provides anti-alias filtering and retains the original timestamp origin for label alignment. No additional task-specific bandpass is applied. Training-only MinMax normalization follows resampling, and overlapping 512-sample windows use Gaussian targets centred on the event timestamps. At the default rates, each window spans 0.512 seconds for cardiac and 25.6 seconds for respiration.
+
+Use `--parameters-file` to override the spreadsheet (default: the repository's `Info_SG_foster.xlsx`), and `--fs` to override the output sampling rate (cardiac requires greater than 400 Hz). The former `--channels`, `--low`, and `--high` options are removed: the sensor is PZT and filtering is defined by the shared extraction function. Run metadata records the selected component and subject-specific smoothing parameters.
 
 This is an initial training scaffold: it saves a head checkpoint, loss history, run configuration, and a prediction preview. Full-recording prediction aggregation and event-level evaluation are not yet implemented.
 
@@ -150,9 +157,9 @@ Create `soter_experiments/manifest.csv` with one row per recording:
 
 ```csv
 participant_id,signal_csv,label_csv,split
-sub003,../FOSTER/FOSTER_dataset_CSV/sub003.csv,../ground_truth/labels_reviewed/sub003.csv,train
-sub004,../FOSTER/FOSTER_dataset_CSV/sub004.csv,../ground_truth/labels_reviewed/sub004.csv,train
-sub040,../FOSTER/FOSTER_dataset_CSV/sub040.csv,../ground_truth/labels_reviewed/sub040.csv,val
+sub003,../FOSTER_dataset_CSV/sub003.csv,../ground_truth/labels_reviewed/sub003.csv,train
+sub004,../FOSTER_dataset_CSV/sub004.csv,../ground_truth/labels_reviewed/sub004.csv,train
+sub040,../FOSTER_dataset_CSV/sub040.csv,../ground_truth/labels_reviewed/sub040.csv,val
 ```
 
 Paths are relative to the manifest. Participants must not appear in multiple splits. The example split is for debugging only.
