@@ -1,27 +1,39 @@
 import pandas as pd
 from torch.utils.data import Dataset
 
+from enums import Phase
+from foster_config import TEST_IDS, TRAIN_IDS
+
+# from sklearn.model_selection import train_test_split
+
 
 class FOSTERDataset(Dataset):
-    # TODO: add phase
-    def __init__(
-        self, parameters_file, data_dir, labels, transform=None, target_transform=None
-    ):
-        self.len = pd.read_excel(parameters_file).shape[0]
-        self.params_filename = parameters_file
-        self.data_dir = data_dir
-        self.labels = labels
-        self.transform = transform
-        self.target_transform = target_transform
+    def __init__(self, config, phase: Phase):
+        # Code to generate the random test and train-validation splits
+        # (no random seed, so exact same splits are probably not obtained again)
+        # params = pd.read_excel(config.parameters_file)
+        # TRAIN_IDS, TEST_IDS = train_test_split(
+        #     params["#ID sub"].values, shuffle=True, test_size=1/8
+        # )
+        self.phase = phase
+        self.ids = TEST_IDS if phase == Phase.Test else TRAIN_IDS
+        self.len = len(self.ids)
+        self.params_filename = config.parameters_file
+        self.data_dir = config.data_dir
+        self.labels = config.labels
+        self.transform = config.transform
+        self.target_transform = config.target_transform
 
     def __len__(self):
         return self.len
 
     def __getitem__(self, idx):
+        subject_id = self.ids[idx]
         if self.transform:
             preprocessed_data = self.transform(
-                idx + 1, self.params_filename, self.data_dir
+                subject_id, self.params_filename, self.data_dir
             )
+        label = None
         if self.target_transform:
             label = self.target_transform(self.labels[idx])
         return preprocessed_data, label

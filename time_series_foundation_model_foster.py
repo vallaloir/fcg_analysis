@@ -65,14 +65,12 @@ def load_model():
 
 def get_dataset_loaders():
     """
-    Defines the data loaders for training, validation, and testing.
+    Defines the data loaders for training and testing.
 
     RETURN
     ------
     data_loader : DataLoader
         Data loader to load the training data
-    val_loader : DataLoader
-        Data loader to load the validation data
     test_loader : DataLoader
         Data loader to load the testing data
     """
@@ -88,19 +86,14 @@ def get_dataset_loaders():
     args = Config()
 
     # Create dataloader for training and testing
-    # TODO: split
     train_dataset = FOSTERDataset(args, phase="train")
     test_dataset = FOSTERDataset(args, phase="test")
-    val_dataset = FOSTERDataset(args, phase="val")
 
     train_loader = torch.utils.data.DataLoader(
         train_dataset, batch_size=16, shuffle=True
     )
-    test_loader = torch.utils.data.DataLoader(
-        test_dataset, batch_size=16, shuffle=False
-    )
-    val_loader = torch.utils.data.DataLoader(val_dataset, batch_size=16, shuffle=False)
-    return train_loader, val_loader, test_loader
+    test_loader = torch.utils.data.DataLoader(test_dataset, batch_size=16, shuffle=False)
+    return train_loader, test_loader
 
 
 def get_timeseries(dataloader: DataLoader, agg="mean"):
@@ -212,7 +205,7 @@ def evaluate_epoch(dataloader, model, criterion, device, reduction="mean"):
 def main():
     model = load_model()
     control_randomness()
-    train_loader, val_loader, test_loader = get_dataset_loaders()
+    train_loader, test_loader = get_dataset_loaders()
 
     # Fit a SVM classifier on the averaged raw ECG signals
     train_embeddings, train_labels = get_timeseries(train_loader, agg="mean")
@@ -255,19 +248,19 @@ def main():
     )
     device = "cuda:3"
 
-    print("ACCURACY ON FINE-TUNING CLASSIFICATION HEAD")
-    print("-----------------------------")
-    for i in tqdm(range(epoch)):
-        train_loss = train_epoch(
-            model, device, train_loader, criterion, optimizer, scheduler
-        )
-        val_loss, val_accuracy = evaluate_epoch(val_loader, model, criterion, device)
-        print(
-            f"Epoch {i}, train loss: {train_loss}, val loss: {val_loss}, val accuracy: {val_accuracy}"
-        )
+    # print("ACCURACY ON FINE-TUNING CLASSIFICATION HEAD")
+    # print("-----------------------------")
+    # for i in tqdm(range(epoch)):
+    #     train_loss = train_epoch(
+    #         model, device, train_loader, criterion, optimizer, scheduler
+    #     )
+    #     val_loss, val_accuracy = evaluate_epoch(val_loader, model, criterion, device)
+    #     print(
+    #         f"Epoch {i}, train loss: {train_loss}, val loss: {val_loss}, val accuracy: {val_accuracy}"
+    #     )
 
-    test_loss, test_accuracy = evaluate_epoch(test_loader, model, criterion, device)
-    print(f"Test loss: {test_loss}, test accuracy: {test_accuracy}")
+    # test_loss, test_accuracy = evaluate_epoch(test_loader, model, criterion, device)
+    # print(f"Test loss: {test_loss}, test accuracy: {test_accuracy}")
 
 
 # For easier testing
