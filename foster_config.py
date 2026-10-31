@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from enums import Device, Task
-from preprocessing import make_windows_for, preprocess_subject
+from preprocessing import make_windows_for, preprocess_labels, preprocess_subject
 
 TRAIN_IDS = [
     21,
@@ -55,9 +55,16 @@ class FOSTERConfig:
         preprocess_subject
     )
     make_windows: Callable[[np.array, int, int], np.array] = make_windows_for
-    target_transform: Callable[[any], np.array] | None = None
+    target_transform: (
+        Callable[
+            [int, str, Task, int, int, float, float],
+            tuple[list[np.array], list[np.array]],
+        ]
+        | None
+    ) = preprocess_labels
     device: Device = Device.PZT
     window_in_s: float = 0.3
+    stride: float = 0.5  # Expected to be [0, 1)
     resampling_frequency: int = 1000  # Hz
 
 

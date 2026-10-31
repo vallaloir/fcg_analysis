@@ -86,40 +86,43 @@ def get_dataset_loaders(task: Task) -> tuple[DataLoader, DataLoader]:
     test_dataset = FOSTERDataset(args, phase="test")
 
     train_loader = torch.utils.data.DataLoader(
-        train_dataset, batch_size=16, shuffle=True
+        train_dataset, batch_size=5, shuffle=True, collate_fn=train_dataset.collate_fn
     )
     test_loader = torch.utils.data.DataLoader(
-        test_dataset, batch_size=16, shuffle=False
+        test_dataset, batch_size=5, shuffle=False, collate_fn=test_dataset.collate_fn
     )
     return train_loader, test_loader
 
 
 def get_timeseries(dataloader: DataLoader, agg="mean"):
     """
-    We provide two aggregation methods to convert the 12-lead ECG (2-dimensional) to a 1-dimensional time-series for SVM training:
-    - mean: average over all channels, result in [1 x seq_len] for each time-series
-    - channel: concat all channels, result in [1 x seq_len * num_channels] for each time-series
-
-    labels: [num_samples]
-    ts: [num_samples x seq_len] or [num_samples x seq_len * num_channels]
-
-    *note that concat all channels will result in a much larger feature dimensionality, thus making the fitting process much slower
+    Example on how to get the data and labels and what each are as of now for cardiac task
     """
-    # TODO: not sure if this will be needed since it might be a single channel in FOSTER and it should be unneeded if we use the foundation model embeddings or train the classification head
-    ts, labels = [], []
-
     with torch.no_grad():
-        for batch_x, batch_labels in tqdm(dataloader, total=len(dataloader)):
-            # [batch_size x 12 x 512]
-            if agg == "mean":
-                batch_x = batch_x.mean(dim=1)
-                ts.append(batch_x.detach().cpu().numpy())
-            elif agg == "channel":
-                ts.append(batch_x.view(batch_x.size(0), -1).detach().cpu().numpy())
-            labels.append(batch_labels)
-
-    ts, labels = np.concatenate(ts), np.concatenate(labels)
-    return ts, labels
+        for (
+            padded_signal,
+            original_signal_lengths,
+            padded_labels,
+            original_label_lenghts,
+        ) in tqdm(dataloader, total=len(dataloader)):
+            # padded_signal = padded windowed and resampled data for the batch, remember: no stride is applied on it, only labels have stride
+            n_labels_in_task = len(dataloader.dataset.task.value)
+            # The following line leads to subject_idxs = [subject_idxs_s1, subject_idxs_s2]
+            subject_idxs = [
+                subject_idxs % dataloader.batch_size
+                for subject_idxs in padded_labels[:n_labels_in_task]
+            ]  # % batch_size needed because otherwise they would be the dataset index, not starting from 0
+            # The following line leads to window_idxs = [window_idxs_s1, window_idxs_s2]
+            window_idxs = padded_labels[n_labels_in_task : n_labels_in_task * 2]
+            # The following line leads to event_idxs = [event_idxs_s1, event_idxs_s2], i.e. sample index within the window
+            event_idxs = padded_labels[n_labels_in_task * 2 :]
+            # If needed to put all in a flattened array, the final sample indices would be e.g. for S1:
+            # flattened_s1 = np.sign(event_idxs_s1) * ((np.where(np.diff(subject_idxs_s1) != 0)[0] + 1)[subject_idxs_s1] + window_idxs_s1 * dataloader.dataset.window_in_s * dataloader.dataset.s_freq + event_idxs_s1)
+            # flattened_s1 = flattened_s1[flattened_s1 >= 0] -> since the padded event_idxs are -1, they are easy to detect and remove
+            # To get this flattened version from the model to be able to pass it to loss: torch.gather(model_output.flatten(), 0, flattened_s1). However, this does not consider tolerance.
+            # Therefore, we may want to get output_idxs = torch.where(torch.isclose(model_output.flatten(), 1)) and then somehow search whether there is an index at +-25 ms (now =samples because 1000 Hz) for the event, e.g.:
+            # ((flattened_s1 - 25 <= output_idxs) & (output_idxs <= flattened_s1 + 25)) but we also need to add any index that is not found in output_idxs but is in flattened_s1
+            # so that we can have a complete comparison of found and not found events, then we can use any classification loss or score
 
 
 def get_embeddings(model, device, reduction, dataloader: DataLoader):
