@@ -10,7 +10,6 @@ wheels/
 .venv
 
 # Datasets
-FOSTER_dataset_CSV
 FOSTER/
 
 # Training runs
