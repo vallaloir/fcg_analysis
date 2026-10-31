@@ -1,3 +1,10 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from preprocessing import preprocess_subject
+
 TRAIN_IDS = [
     21,
     # 23,
@@ -36,3 +43,12 @@ TRAIN_IDS = [
     33,
 ]
 TEST_IDS = [25, 15, 27, 30, 38]
+
+
+@dataclass
+class FOSTERConfig:
+    parameters_file: str = "Info_SG_foster.xlsx"
+    data_dir: str = "FOSTER/FOSTER_dataset_CSV"
+    labels: str = "ground_truth/labels_reviewed"
+    transform: Callable[[int, str, str], tuple[np.array]] | None = preprocess_subject
+    target_transform: Callable[[any], np.array] | None = None

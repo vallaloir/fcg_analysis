@@ -2,13 +2,13 @@ import pandas as pd
 from torch.utils.data import Dataset
 
 from enums import Phase
-from foster_config import TEST_IDS, TRAIN_IDS
+from foster_config import TEST_IDS, TRAIN_IDS, FOSTERConfig
 
 # from sklearn.model_selection import train_test_split
 
 
 class FOSTERDataset(Dataset):
-    def __init__(self, config, phase: Phase):
+    def __init__(self, config: FOSTERConfig, phase: Phase):
         # Code to generate the random test and train-validation splits
         # (no random seed, so exact same splits are probably not obtained again)
         # params = pd.read_excel(config.parameters_file)

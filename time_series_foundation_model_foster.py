@@ -11,8 +11,8 @@ from momentfm.models.statistical_classifiers import fit_svm
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from foster_config import FOSTERConfig
 from foster_dataset import FOSTERDataset
-from preprocessing import preprocess_subject
 
 
 def control_randomness(seed: int = 42):
@@ -74,16 +74,7 @@ def get_dataset_loaders():
     test_loader : DataLoader
         Data loader to load the testing data
     """
-
-    class Config:
-        parameters_file = "Info_SG_foster.xlsx"
-        data_dir = "FOSTER_dataset_CSV"
-        labels = None
-        transform = preprocess_subject
-        # TODO: is this needed?
-        target_transform = None
-
-    args = Config()
+    args = FOSTERConfig()
 
     # Create dataloader for training and testing
     train_dataset = FOSTERDataset(args, phase="train")
