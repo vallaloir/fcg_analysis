@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from enums import Device, Task
 from preprocessing import preprocess_subject
 
 TRAIN_IDS = [
@@ -50,5 +51,18 @@ class FOSTERConfig:
     parameters_file: str = "Info_SG_foster.xlsx"
     data_dir: str = "FOSTER/FOSTER_dataset_CSV"
     labels: str = "ground_truth/labels_reviewed"
-    transform: Callable[[int, str, str], tuple[np.array]] | None = preprocess_subject
+    transform: Callable[[int, str, str, Device, Task], np.array] | None = (
+        preprocess_subject
+    )
     target_transform: Callable[[any], np.array] | None = None
+    device: Device = Device.PZT
+
+
+@dataclass
+class FOSTERCardiacConfig(FOSTERConfig):
+    task: Task = Task.Cardiac
+
+
+@dataclass
+class FOSTERRespiratoryConfig(FOSTERConfig):
+    task: Task = Task.Respiratory

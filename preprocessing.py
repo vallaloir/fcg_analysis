@@ -5,8 +5,37 @@ import numpy as np
 import pandas as pd
 from scipy.signal import butter, filtfilt, oaconvolve
 
+from enums import Device, Task
 
-def preprocess_subject(subject: int, params_filename: str, data_dir: str) -> None:
+
+def preprocess_subject(
+    subject: int,
+    params_filename: str,
+    data_dir: str,
+    device: Device,
+    task: Task,
+) -> np.array:
+    """Preprocess subject data as closely as possible to MATLAB with necessary
+    adaptations to output the single, relevant signal.
+
+    PARAMS
+    ------
+    subject : int
+        Subject ID number for which signal should be extracted
+    params_filename : str
+        File path to Excel with Savitzky-Golay filter parameters
+    data_dir : str
+        Directory where data is stored
+    device : Device
+        Device from which the signal should be extracted (PZT or PVDF)
+    task : Task
+        Task (cardiac or respiratory) for which the signal should be extracted
+
+    RETURN
+    ------
+    Array for heart sounds (HS) or respiratory (FRG) signal according to task
+    from piezoelectric (PZT) or PVDF according to device
+    """
     # Validate subject exists
     sg_params = pd.read_excel(params_filename)
     try:
@@ -18,60 +47,42 @@ def preprocess_subject(subject: int, params_filename: str, data_dir: str) -> Non
     sg_order = sg_params.at[subject_row, "SG ord"]
     sg_frame_length = sg_params.at[subject_row, "SG fram"]
 
-    # Read subject data and preprocess it
+    # Read subject data and preprocess the required signal only
     data = pd.read_csv(f"{data_dir}/sub{subject:03}.csv")
     s_freq = round(1.0 / (data.loc[1, "Time"] - data.loc[0, "Time"]))
-    lf_pzt, hf_pzt, dhf_pzt, hs_pzt, frg_pzt = extract_FCG_components(
-        data.PZT, s_freq, sg_order, sg_frame_length
-    )
-    lf_pvdf, hf_pvdf, dhf_pvdf, hs_pvdf, frg_pvdf = extract_FCG_components(
-        data.PVDF, s_freq, sg_order, sg_frame_length
+    signal = extract_FCG_components(
+        data[device.value], s_freq, sg_order, sg_frame_length, task
     )
 
-    # For plotting if wanted
-    # for signal, name in [
-    #     (lf_pzt, "LF_PZT"),
-    #     (hf_pzt, "HF_PZT"),
-    #     (dhf_pzt, "dHF_PZT"),
-    #     (hs_pzt, "HS_PZT"),
-    #     (frg_pzt, "FRG_PZT"),
-    #     (lf_pvdf, "LF_PVDF"),
-    #     (hf_pvdf, "HF_PVDF"),
-    #     (dhf_pvdf, "dHF_PVDF"),
-    #     (hs_pvdf, "HS_PVDF"),
-    #     (frg_pvdf, "FRG_PVDF"),
-    # ]:
-    #     sns.lineplot(data.iloc[:100000], x="Time", y=signal[:100000])
-    #     plt.savefig(f"figures/{name}.png")
-    #     plt.close()
-
-    return (
-        lf_pzt,
-        hf_pzt,
-        dhf_pzt,
-        hs_pzt,
-        frg_pzt,
-        lf_pvdf,
-        hf_pvdf,
-        dhf_pvdf,
-        hs_pvdf,
-        frg_pvdf,
-    )
+    return signal
 
 
 # AUXILIARY FUNCTIONS
 def extract_FCG_components(
-    data: pd.Series, s_freq: float, SG_order: int, SG_frame_length: int
-) -> tuple[np.array, np.array, np.array, np.array]:
-    """Extracts the FCG components of the signal. It is the Python equivalent of the FOSTER MATLAB function:
+    data: pd.Series, s_freq: float, SG_order: int, SG_frame_length: int, task: Task
+) -> np.array:
+    """Extracts the FCG components of the signal. It is the Python equivalent
+    of the FOSTER MATLAB function:
     FCG_components = FCG_components_extraction(FCGraw,fs,SG_ord,SG_flen)
+    Adapted to output a single signal for heart sounds or respiration
+    according to task.
 
-    Parameters
-    ----------
-    TODO
+    PARAMS
+    ------
+    data : pd.Series
+        Column with the data for the device to extract the signal
+    s_freq : float
+        Sampling frequency of the data
+    SG_order : int
+        Order for the Savitzky-Golay filter for the subject
+    SG_frame_length : int
+        Frame length for the Savitzky-Golay filter for the subject
+    task : Task
+        Whether the respiratory or the heart sounds should be extracted
 
-    Returns
+    RETURNS
     -------
+    Desired signal
     """
     # Remove power line interferences and its harmonics
     fcg = _filter_50hz_harmonics(data, s_freq)
@@ -79,20 +90,17 @@ def extract_FCG_components(
     # Savitzky-Golay filter to extract respiratory signal (Force Respirogram, FRG)
     frg = _sgfiltdec(fcg, s_freq, SG_order, SG_frame_length)
 
+    if task == Task.Respiratory:
+        return frg
+
     # Subtraction of FRG from the raw signal to extract the cardiac FCG signal
     pc = fcg - frg
 
     # Extraction of cardiac components via band-pass filters
-    b_lf, a_lf = butter(2, [0.5, 6], btype="bandpass", fs=s_freq)
-    b_hf, a_hf = butter(2, [7, 30], btype="bandpass", fs=s_freq)
     b_s, a_s = butter(2, [30, 200], btype="bandpass", fs=s_freq)
-
-    LF_FCG = filtfilt(b_lf, a_lf, pc)
-    HF_FCG = filtfilt(b_hf, a_hf, pc)
-    dHF_FCG = np.r_[0, np.diff(HF_FCG)]
     HS_FCG = filtfilt(b_s, a_s, pc)
 
-    return LF_FCG, HF_FCG, dHF_FCG, HS_FCG, frg
+    return HS_FCG
 
 
 ## ChatGPT conversion

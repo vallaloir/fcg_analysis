@@ -11,7 +11,11 @@ from momentfm.models.statistical_classifiers import fit_svm
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from foster_config import FOSTERConfig
+from foster_config import (
+    FOSTERCardiacConfig,
+    FOSTERRespiratoryConfig,
+    Task,
+)
 from foster_dataset import FOSTERDataset
 
 
@@ -63,7 +67,7 @@ def load_model():
     return model
 
 
-def get_dataset_loaders():
+def get_dataset_loaders(task: Task) -> tuple[DataLoader, DataLoader]:
     """
     Defines the data loaders for training and testing.
 
@@ -74,7 +78,8 @@ def get_dataset_loaders():
     test_loader : DataLoader
         Data loader to load the testing data
     """
-    args = FOSTERConfig()
+    # TODO: we might want a specific validation set for LoRA, then we should adapt what the train_loader loads, otherwise we don't need it
+    args = FOSTERCardiacConfig() if task == Task.Cardiac else FOSTERRespiratoryConfig()
 
     # Create dataloader for training and testing
     train_dataset = FOSTERDataset(args, phase="train")
@@ -83,7 +88,9 @@ def get_dataset_loaders():
     train_loader = torch.utils.data.DataLoader(
         train_dataset, batch_size=16, shuffle=True
     )
-    test_loader = torch.utils.data.DataLoader(test_dataset, batch_size=16, shuffle=False)
+    test_loader = torch.utils.data.DataLoader(
+        test_dataset, batch_size=16, shuffle=False
+    )
     return train_loader, test_loader
 
 
@@ -196,7 +203,7 @@ def evaluate_epoch(dataloader, model, criterion, device, reduction="mean"):
 def main():
     model = load_model()
     control_randomness()
-    train_loader, test_loader = get_dataset_loaders()
+    train_loader, test_loader = get_dataset_loaders(Task.Cardiac)
 
     # Fit a SVM classifier on the averaged raw ECG signals
     train_embeddings, train_labels = get_timeseries(train_loader, agg="mean")
