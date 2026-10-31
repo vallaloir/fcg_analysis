@@ -3,7 +3,7 @@ provided by FOSTER authors."""
 
 import numpy as np
 import pandas as pd
-from scipy.signal import butter, filtfilt, oaconvolve
+from scipy.signal import butter, filtfilt, oaconvolve, resample_poly
 
 from enums import Device, Task
 
@@ -12,11 +12,12 @@ def preprocess_subject(
     subject: int,
     params_filename: str,
     data_dir: str,
+    resampling_freq: int,
     device: Device,
     task: Task,
 ) -> np.array:
     """Preprocess subject data as closely as possible to MATLAB with necessary
-    adaptations to output the single, relevant signal.
+    adaptations to output the single, relevant signal with correct resampling.
 
     PARAMS
     ------
@@ -26,6 +27,8 @@ def preprocess_subject(
         File path to Excel with Savitzky-Golay filter parameters
     data_dir : str
         Directory where data is stored
+    resampling_freq : int
+        Output frequency desired to which the signal should be resampled
     device : Device
         Device from which the signal should be extracted (PZT or PVDF)
     task : Task
@@ -33,8 +36,8 @@ def preprocess_subject(
 
     RETURN
     ------
-    Array for heart sounds (HS) or respiratory (FRG) signal according to task
-    from piezoelectric (PZT) or PVDF according to device
+    Resampled array for heart sounds (HS) or respiratory (FRG) signal
+    according to task from piezoelectric (PZT) or PVDF according to device
     """
     # Validate subject exists
     sg_params = pd.read_excel(params_filename)
@@ -54,7 +57,42 @@ def preprocess_subject(
         data[device.value], s_freq, sg_order, sg_frame_length, task
     )
 
-    return signal
+    # Resample to desired frequency
+    resampled_signal = resample_poly(signal, resampling_freq, s_freq, axis=0)
+
+    return resampled_signal
+
+
+def make_windows_for(
+    data: np.array, window_in_samples: int, stride_in_samples: int
+) -> np.array:
+    """Generates the necessary windows with the specified overlap from the
+    provided data.
+
+    PARAMS
+    ------
+    data : np.array
+        Single type of data in a 1-D
+    window_in_samples : int
+        Number of samples in a window
+    stride_in_samples : int
+        Number of samples overlapping between windows
+
+    RETURN
+    ------
+    Array of chronological windows with the required overlap
+    """
+    first_idx_of_window = np.arange(
+        0, len(data), window_in_samples - stride_in_samples
+    )[:, None]
+    n_windows = first_idx_of_window.shape[0]
+    window_idxs = np.minimum(
+        np.array([np.arange(window_in_samples) for _ in range(n_windows)])
+        + first_idx_of_window,
+        len(data) - 1,
+    )
+    windows = np.take_along_axis(data.reshape(-1, 1), window_idxs, 0)
+    return windows
 
 
 # AUXILIARY FUNCTIONS

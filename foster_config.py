@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from enums import Device, Task
-from preprocessing import preprocess_subject
+from preprocessing import make_windows_for, preprocess_subject
 
 TRAIN_IDS = [
     21,
@@ -51,11 +51,14 @@ class FOSTERConfig:
     parameters_file: str = "Info_SG_foster.xlsx"
     data_dir: str = "FOSTER/FOSTER_dataset_CSV"
     labels: str = "ground_truth/labels_reviewed"
-    transform: Callable[[int, str, str, Device, Task], np.array] | None = (
+    transform: Callable[[int, str, str, int, Device, Task], np.array] | None = (
         preprocess_subject
     )
+    make_windows: Callable[[np.array, int, int], np.array] = make_windows_for
     target_transform: Callable[[any], np.array] | None = None
     device: Device = Device.PZT
+    window_in_s: float = 0.3
+    resampling_frequency: int = 1000  # Hz
 
 
 @dataclass
@@ -66,3 +69,4 @@ class FOSTERCardiacConfig(FOSTERConfig):
 @dataclass
 class FOSTERRespiratoryConfig(FOSTERConfig):
     task: Task = Task.Respiratory
+    resampling_frequency = 20

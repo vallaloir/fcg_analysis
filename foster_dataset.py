@@ -30,7 +30,10 @@ class FOSTERDataset(Dataset):
         self.labels = config.labels
         self.device = config.device
         self.transform = config.transform
+        self.make_windows = config.make_windows
         self.target_transform = config.target_transform
+        self.window_in_s = config.window_in_s
+        self.s_freq = config.resampling_frequency
         self.task = config.task
         
     def __len__(self):
@@ -43,9 +46,15 @@ class FOSTERDataset(Dataset):
                 subject_id,
                 self.params_filename,
                 self.data_dir,
+                self.s_freq,
                 self.device,
                 self.task,
             )
+            if self.make_windows:
+                self.make_windows(
+                    preprocessed_data, int(self.window_in_s * self.s_freq), 0
+                )
+
         label = None
         if self.target_transform:
             label = self.target_transform(self.labels[idx])
