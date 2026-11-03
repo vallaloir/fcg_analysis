@@ -149,9 +149,7 @@ def preprocess_labels(
             *event_idx_mask
         ].astype(int)
         all_event_idxs_from_window_start.append(event_idx_from_window_start)
-        window_idx_per_event = (label_data.time_s // window_in_s).astype(int)
-        window_idxs = window_idx_per_event.values[event_idx_mask[0]]
-        all_window_idxs.append(window_idxs)
+        all_window_idxs.append(event_idx_mask[1])
     return all_window_idxs, all_event_idxs_from_window_start
 
 
