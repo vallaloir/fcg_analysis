@@ -3,8 +3,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from enums import Device, Task
-from preprocessing import make_windows_for, preprocess_labels, preprocess_subject
+from src.enums import Device, Task
+from src.preprocessing import (
+    make_windows_for,
+    preprocess_labels2,
+    preprocess_subject,
+)
 
 TRAIN_IDS = [
     21,
@@ -48,6 +52,7 @@ TEST_IDS = [25, 15, 27, 30, 38]
 
 @dataclass
 class FOSTERConfig:
+    fm_patch_size: int
     parameters_file: str = "Info_SG_foster.xlsx"
     data_dir: str = "FOSTER/FOSTER_dataset_CSV"
     labels: str = "ground_truth/labels_reviewed"
@@ -61,9 +66,9 @@ class FOSTERConfig:
             tuple[list[np.array], list[np.array]],
         ]
         | None
-    ) = preprocess_labels
+    ) = preprocess_labels2  # TODO: fix signature
     device: Device = Device.PZT
-    window_in_s: float = 0.3
+    window_in_s: float = 0.512
     stride: float = 0.5  # Expected to be [0, 1)
     resampling_frequency: int = 1000  # Hz
 

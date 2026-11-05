@@ -4,8 +4,11 @@ provided by FOSTER authors."""
 import numpy as np
 import pandas as pd
 from scipy.signal import butter, filtfilt, oaconvolve, resample_poly
+from tensordict import TensorDict
+from torch import empty, tensor
+from torch.nn.functional import pad
 
-from enums import Device, Task
+from src.enums import Device, Task
 
 
 def preprocess_subject(
@@ -151,6 +154,76 @@ def preprocess_labels(
         all_event_idxs_from_window_start.append(event_idx_from_window_start)
         all_window_idxs.append(event_idx_mask[1])
     return all_window_idxs, all_event_idxs_from_window_start
+
+
+def preprocess_labels2(
+    subject: int,
+    labels_dir: str,
+    task: Task,
+    n_samples: int,
+    s_freq: int,
+    window_in_s: float,
+    stride: float,
+    fm_patch_size: int,
+):
+    all_label_data = pd.read_csv(f"{labels_dir}/sub{subject:03}.csv")
+    window_size = window_in_s * s_freq
+    first_idx_of_window = np.arange(
+        0, n_samples, int(window_size - stride * window_size)
+    )[None, :]
+    label_data = all_label_data.loc[np.isin(all_label_data.event, task.value), :]
+    event_sample_idxs = np.array(label_data.time_s * s_freq)[:, None]
+    event_idx_from_window_start = event_sample_idxs - first_idx_of_window
+    event_idx_mask = np.where(
+        (0 <= event_idx_from_window_start) & (event_idx_from_window_start < window_size)
+    )
+    event_idx_from_window_start = event_idx_from_window_start[*event_idx_mask].astype(
+        int
+    )
+    window_idxs = event_idx_mask[1]
+    windows_shape = first_idx_of_window.flatten().shape
+    # TODO: adjust value for Respiratory window
+    n_possible_events_in_window = (
+        int(window_in_s / 0.3 if task == Task.Cardiac else 1) + 1
+    )
+    targets = [
+        TensorDict(
+            {
+                "labels": empty(n_possible_events_in_window),
+                "targets": empty(n_possible_events_in_window),
+            }
+        )
+        for _ in range(windows_shape[0])
+    ]
+    unique_window_idxs, indices = np.unique(window_idxs, return_index=True)
+    events_in_windows = np.split(
+        list(
+            zip(
+                label_data.event.map(task.value.index).values,
+                event_idx_from_window_start,
+            )
+        ),
+        indices[1:],  # First index is always 0 and np.split starts with [:first_idx]
+    )
+    for i, events_in_window in zip(unique_window_idxs, events_in_windows):
+        targets[i] = TensorDict(
+            {
+                "labels": pad(
+                    tensor(events_in_window[:, 0].flatten()),
+                    [0, n_possible_events_in_window - events_in_window.shape[0]],
+                    value=None,
+                ),
+                "targets": pad(
+                    tensor(
+                        (events_in_window[:, 1].flatten() // fm_patch_size)
+                        / ((window_size - 1) // fm_patch_size)
+                    ),
+                    [0, n_possible_events_in_window - events_in_window.shape[0]],
+                    value=None,
+                ),
+            }
+        )
+    return targets
 
 
 # AUXILIARY FUNCTIONS

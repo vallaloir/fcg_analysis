@@ -1,10 +1,11 @@
 import numpy as np
 import torch
+from tensordict import TensorDict
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import Dataset
 
-from enums import Phase
-from foster_config import (
+from src.enums import Phase
+from src.foster_config import (
     TEST_IDS,
     TRAIN_IDS,
     FOSTERCardiacConfig,
@@ -38,6 +39,8 @@ class FOSTERDataset(Dataset):
         self.stride = config.stride
         self.s_freq = config.resampling_frequency
         self.task = config.task
+        self.fm_patch_size = config.fm_patch_size
+        # TODO: we could have different parameters for the different overlaps/window sizes and just adjust the functions below depending on what we want
 
     def __len__(self):
         return self.len
@@ -54,14 +57,15 @@ class FOSTERDataset(Dataset):
                 self.task,
             )
             if self.make_windows:
-                # If wanted with stride: int(self.stride * self.window_in_s * self.s_freq)
                 windowed_data = self.make_windows(
-                    preprocessed_data, int(self.window_in_s * self.s_freq), 0
+                    preprocessed_data,
+                    int(self.window_in_s * self.s_freq),
+                    int(self.stride * self.window_in_s * self.s_freq),
                 )
 
-        label = None
+        targets = None
         if self.target_transform:
-            window_idxs, event_idxs_in_window = self.target_transform(
+            targets = self.target_transform(
                 subject_id,
                 self.labels,
                 self.task,
@@ -69,12 +73,9 @@ class FOSTERDataset(Dataset):
                 self.s_freq,
                 self.window_in_s,
                 self.stride,
+                self.fm_patch_size,
             )
-            subject_idxs = [
-                np.array([idx] * len(label_type)) for label_type in window_idxs
-            ]
-            label = [*subject_idxs, *window_idxs, *event_idxs_in_window]
-        return windowed_data, label
+        return windowed_data, targets
 
     def collate_fn(self, batch) -> tuple[torch.tensor, list[torch.tensor], list[int]]:
         """Pads the signals and labels as needed so that they can be put into
@@ -92,21 +93,32 @@ class FOSTERDataset(Dataset):
         as needed and the lengths for each of the types of labels
         """
         signals, labels = zip(*batch)
+        labels = [*labels]  # To allow assignment
 
         signal_lengths = torch.tensor([len(s) for s in signals])
-        label_lengths = torch.tensor([[len(l) for l in lab] for lab in labels])
+        label_lengths = torch.tensor([len(label) for label in labels])
 
         padded_signals = pad_sequence(
             [torch.tensor(s) for s in signals], batch_first=True, padding_value=np.nan
-        )
-        all_subjects_per_label_type = [[] for label_type in labels[0]]
-        for subject_labels in labels:
-            for i, labels_in_type in enumerate(subject_labels):
-                all_subjects_per_label_type[i].append(torch.tensor(labels_in_type))
-        padded_labels = [
-            pad_sequence(label_type, batch_first=True, padding_value=-1)
-            for label_type in all_subjects_per_label_type
-        ]
+        ).float()
+        # pad_sequence does not work with TensorDicts, so do it manually
+        max_n_windows = label_lengths.max()
+        for i, n_windows in enumerate(label_lengths):
+            labels[i] = torch.stack(
+                (
+                    *labels[i],
+                    *[
+                        TensorDict(
+                            {
+                                "labels": torch.empty(labels[0][0]["labels"].shape),
+                                "targets": torch.empty(labels[0][0]["targets"].shape),
+                            }
+                        )
+                        for _ in range(max_n_windows - n_windows)
+                    ],
+                )
+            )
+        padded_labels = torch.stack(labels)
 
         return (
             padded_signals,
