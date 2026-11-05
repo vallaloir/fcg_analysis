@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from ground_truth import respiration, springer
-from preprocessing import _filter_50hz_harmonics
+from src.preprocessing import _filter_50hz_harmonics
 
 
 def _rate_per_min(onsets_s: np.ndarray) -> float:

@@ -10,7 +10,7 @@ import numpy as np
 from scipy.signal import find_peaks, resample_poly
 
 from ground_truth.springer import _merge_landmarks
-from preprocessing import _sgfiltdec
+from src.preprocessing import _sgfiltdec
 
 RESP_FS = 100.0  # processing rate (Hz)
 SG_ORDER = 21  # as the FOSTER authors, who use 21 for every subject

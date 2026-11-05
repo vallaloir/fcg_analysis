@@ -38,7 +38,7 @@ class FOSTERDataset(Dataset):
         self.stride = config.stride
         self.s_freq = config.resampling_frequency
         self.task = config.task
-        
+
     def __len__(self):
         return self.len
 

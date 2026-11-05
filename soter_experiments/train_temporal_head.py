@@ -19,7 +19,7 @@ from torch.utils.data import DataLoader, Dataset
 # Support both direct script execution and importing as a module.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
-from preprocessing import extract_FCG_components
+from src.preprocessing import extract_FCG_components
 
 TASKS = {
     'cardiac': dict(events=['S1', 'S2'], component='HS_PZT', fs=1000., sigma=.020),
