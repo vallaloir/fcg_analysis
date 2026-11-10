@@ -20,16 +20,16 @@ class MomentBackbone(torch.nn.Module):
                 moment_out = self.moment.embed(x_enc=x, reduction="none")
         else:
             moment_out = self.moment.embed(x_enc=x, reduction="none")
-        print("moment handled")
 
-        h_moment = moment_out.embeddings  # [B, 1, 64, D]
-        if h_moment.ndim == 4:
-            h_moment = h_moment.mean(dim=1)
-        print("sizing handled")
+        # [B, W, P, D] where
+        # P=patches used by the model, e.g. 8-sample patches for MOMENT, D=moment_dim
+        h_moment = moment_out.embeddings
 
-        h_moment = h_moment.transpose(1, 2)
-        h_moment = self.moment_projection(h_moment.transpose(1, 2)).transpose(1, 2)
-        print("transposing handled")
+        # Transpose to get patches at the end to be interpolated to # samples
+        # and use as batch the combination of batch and window for rest of pipeline
+        h_moment = self.moment_projection(h_moment).transpose(2, 3)
+        B, W, D, P = h_moment.shape
+        h_moment = h_moment.reshape(B * W, D, P)
 
         # Upsample to original sample resolution
         h_moment = torch.nn.functional.interpolate(
@@ -38,7 +38,6 @@ class MomentBackbone(torch.nn.Module):
             mode="linear",
             align_corners=False,
         )
-        print("interpolation handled")
 
         return h_moment
 
