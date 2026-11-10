@@ -6,17 +6,14 @@ class DETRHead(nn.Module):
     def __init__(
         self,
         backbone,
-        hidden_dim=256,
-        n_queries=3,
+        hidden_dim,
         n_event_types=2,
         n_decoder_layers=3,
         n_heads=8,
     ):
         super().__init__()
         self.backbone = backbone
-        self.n_queries = n_queries
 
-        # TODO: why do I need the transformer architecture? Can't I use the embeddings directly and accept an offset of 8 ms? Classifying every 8 ms is almost like classifying per sample, maybe that's why
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=hidden_dim,
             nhead=n_heads,
@@ -26,8 +23,6 @@ class DETRHead(nn.Module):
             activation="gelu",
         )
         self.temporal_encoder = nn.TransformerEncoder(encoder_layer, num_layers=2)
-
-        self.query_embed = nn.Embedding(n_queries, hidden_dim)
 
         decoder_layer = nn.TransformerDecoderLayer(
             d_model=hidden_dim,
@@ -48,7 +43,28 @@ class DETRHead(nn.Module):
             nn.Sigmoid(),  # Normalise timestamp to [0, 1]
         )
 
+        # Do not initialise until the maximum number of events in a window is provided
+        self.hidden_dim = hidden_dim
+        self.query_embed = None
+
+    def define_max_number_of_events_in_window(self, n_events_in_window: int) -> None:
+        """Defines the necessary elements dependent on the number of
+        potential events in a window.
+
+        PARAMS
+        ------
+        n_events_in_window : int
+            Maximum number of events in the window, it becomes
+            the number of queries
+        """
+        self.n_events_in_window = n_events_in_window
+        self.query_embed = nn.Embedding(n_events_in_window, self.hidden_dim)
+
     def forward(self, x):
+        if self.query_embed is None:
+            raise AttributeError(
+                "Call 'define_max_number_of_events_in_window' with the correct number of potential events per window first"
+            )
         features = self.backbone(x)
         memory = features.transpose(1, 2)
         memory = self.temporal_encoder(memory)

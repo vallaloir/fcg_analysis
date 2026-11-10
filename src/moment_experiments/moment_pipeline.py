@@ -52,8 +52,7 @@ def load_model(head_type: HEAD_TYPE, device: Literal["cpu", "cuda"]) -> DETRHead
     if head_type == "detr":
         model_detr = DETRHead(
             backbone=backbone_detr,
-            hidden_dim=256,
-            n_queries=3,
+            hidden_dim=128,
         )
 
         model = model_detr.to(device)
@@ -118,15 +117,22 @@ def main():
         # else lambda args: focal_loss(*args, alpha=[0.05, 0.475, 0.475], gamma=2.0)
     )
 
+    # Initialise data loaders to be able to complete
+    # the initialisation of the model before defining the optimiser
+    train_loader, test_loader = get_dataset_loaders(
+        task,
+        model.backbone.moment.patch_len,
+    )
+    model.define_max_number_of_events_in_window(
+        train_loader.dataset.generate_no_event_window()["labels"].shape[0]
+    )
+
     optimizer = optim.AdamW(
         [p for p in model.parameters() if p.requires_grad],
         lr=1e-4,
         weight_decay=1e-4,
     )
 
-    train_loader, test_loader = get_dataset_loaders(
-        task, model.backbone.moment.patch_len
-    )
     for x, x_lengths, targets, target_lengths in train_loader:
         x = x.to(device)
         targets = targets.to(device)
