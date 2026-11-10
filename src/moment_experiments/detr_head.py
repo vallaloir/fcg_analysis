@@ -67,15 +67,26 @@ class DETRHead(nn.Module):
             )
         # Extract embeddings from foundation model
         features = self.backbone(x, subject_ids)
+
+        # Encode them and extract query weights
+        B, W, _ = x.shape
+        # Memory: [B * W, D, P] -> [B * W, P, D]
         memory = features.transpose(1, 2)
         memory = self.temporal_encoder(memory)
-        B = x.shape[0]
+
         queries = self.query_embed.weight.unsqueeze(0)
-        queries = queries.expand(B, -1, -1)
+        # Query and decode each window and patch/sample, not just subjects,
+        # but decoder accepts 3D-tensors at most
+        queries = queries.expand(B * W, -1, -1)
         decoded = self.decoder(tgt=queries, memory=memory)
+
+        # Classify event and find exact time
         class_logits = self.class_head(decoded)
-        times = self.time_head(decoded).squeeze(-1)
-        print(class_logits.shape, times.shape)
+        class_logits = class_logits.reshape(
+            B, W, self.n_events_in_window, self.class_head.out_features
+        )
+        times = self.time_head(decoded).squeeze(-1)  # No need to have a vertical vector
+        times = times.reshape(B, W, self.n_events_in_window)
         return {
             "logits": class_logits,
             "times": times,
