@@ -60,12 +60,13 @@ class DETRHead(nn.Module):
         self.n_events_in_window = n_events_in_window
         self.query_embed = nn.Embedding(n_events_in_window, self.hidden_dim)
 
-    def forward(self, x):
+    def forward(self, x, subject_ids):
         if self.query_embed is None:
             raise AttributeError(
                 "Call 'define_max_number_of_events_in_window' with the correct number of potential events per window first"
             )
-        features = self.backbone(x)
+        # Extract embeddings from foundation model
+        features = self.backbone(x, subject_ids)
         memory = features.transpose(1, 2)
         memory = self.temporal_encoder(memory)
         B = x.shape[0]

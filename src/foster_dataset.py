@@ -75,7 +75,7 @@ class FOSTERDataset(Dataset):
                 self.fm_patch_size,
                 self.generate_no_event_window,
             )
-        return windowed_data, targets
+        return windowed_data, targets, subject_id
 
     def generate_no_event_window(self) -> TensorDict:
         no_event_class = len(self.task.value)
@@ -94,11 +94,11 @@ class FOSTERDataset(Dataset):
 
     def collate_fn(
         self,
-        batch: tuple[list[np.array], list[np.array]]
-        | list[tuple[np.array, TensorDict]],
+        batch: tuple[list[np.array], list[np.array], int]
+        | list[tuple[np.array, TensorDict, int]],
     ) -> (
-        tuple[torch.tensor, torch.tensor, torch.tensor, torch.tensor]
-        | tuple[torch.tensor, torch.tensor, TensorDict, torch.tensor]
+        tuple[torch.tensor, torch.tensor, torch.tensor, torch.tensor, list[int]]
+        | tuple[torch.tensor, torch.tensor, TensorDict, torch.tensor, list[int]]
     ):
         """Pads the signals and labels as needed so that they can be put into
         a tensor but returns the original lengths to be able to build masks if
@@ -106,15 +106,16 @@ class FOSTERDataset(Dataset):
 
         PARAMS
         ------
-        batch : tuple[list[np.array], list[np.array]] | list[tuple[np.array, TensorDict]]
-            List with tuples of signals and labels
+        batch : tuple[list[np.array], list[np.array], int]
+        | list[tuple[np.array, TensorDict], int]
+            List with tuples of signals, labels, and subject ID number
 
         RETURN
         ------
         Padded signals and their original lengths, as well as the padded labels
-        as needed and the lengths for each of the types of labels
+        as needed, the lengths for each of the types of labels, and subject IDs
         """
-        signals, labels = zip(*batch)
+        signals, labels, subject_ids = zip(*batch)
         labels = [*labels]  # To allow assignment
 
         signal_lengths = torch.tensor([len(s) for s in signals])
@@ -142,4 +143,5 @@ class FOSTERDataset(Dataset):
             signal_lengths,
             padded_labels,
             label_lengths,
+            [*subject_ids],
         )

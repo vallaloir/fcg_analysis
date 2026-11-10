@@ -137,7 +137,7 @@ def main():
         weight_decay=1e-4,
     )
 
-    for x, x_lengths, targets, target_lengths in train_loader:
+    for x, x_lengths, targets, target_lengths, subject_ids in train_loader:
         x = x.to(device)
         targets = targets.to(device)
         # TODO: needs to be completely tested but should work
@@ -150,8 +150,7 @@ def main():
         #     type(targets[0][0]),
         # )
 
-        print("starting model")
-        outputs = model(x)
+        outputs = model(x, subject_ids)
         print("got outputs")
         loss = loss_fn(outputs, targets)
         print("got loss")
