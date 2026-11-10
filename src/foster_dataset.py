@@ -4,7 +4,7 @@ from tensordict import TensorDict
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import Dataset
 
-from src.enums import Phase
+from src.enums import Phase, Task
 from src.foster_config import (
     TEST_IDS,
     TRAIN_IDS,
@@ -40,7 +40,6 @@ class FOSTERDataset(Dataset):
         self.s_freq = config.resampling_frequency
         self.task = config.task
         self.fm_patch_size = config.fm_patch_size
-        # TODO: we could have different parameters for the different overlaps/window sizes and just adjust the functions below depending on what we want
 
     def __len__(self):
         return self.len
@@ -74,17 +73,40 @@ class FOSTERDataset(Dataset):
                 self.window_in_s,
                 self.stride,
                 self.fm_patch_size,
+                self.generate_no_event_window,
             )
         return windowed_data, targets
 
-    def collate_fn(self, batch) -> tuple[torch.tensor, list[torch.tensor], list[int]]:
+    def generate_no_event_window(self) -> TensorDict:
+        no_event_class = len(self.task.value)
+        # TODO: adjust value for Respiratory window
+        n_possible_events_in_window = (
+            int(self.window_in_s / 0.3 if self.task == Task.Cardiac else 1) + 1
+        )
+        return TensorDict(
+            {
+                "labels": torch.tensor(
+                    [no_event_class for _ in range(n_possible_events_in_window)]
+                ),
+                "times": torch.empty(n_possible_events_in_window).float(),
+            }
+        )
+
+    def collate_fn(
+        self,
+        batch: tuple[list[np.array], list[np.array]]
+        | list[tuple[np.array, TensorDict]],
+    ) -> (
+        tuple[torch.tensor, torch.tensor, torch.tensor, torch.tensor]
+        | tuple[torch.tensor, torch.tensor, TensorDict, torch.tensor]
+    ):
         """Pads the signals and labels as needed so that they can be put into
         a tensor but returns the original lengths to be able to build masks if
         needed. The signal is padded with NaNs and the labels with -1.
 
         PARAMS
         ------
-        batch : list[tuple[tuple[np.array], tuple[list[np.array]]]]
+        batch : tuple[list[np.array], list[np.array]] | list[tuple[np.array, TensorDict]]
             List with tuples of signals and labels
 
         RETURN
@@ -108,12 +130,7 @@ class FOSTERDataset(Dataset):
                 (
                     *labels[i],
                     *[
-                        TensorDict(
-                            {
-                                "labels": torch.empty(labels[0][0]["labels"].shape),
-                                "targets": torch.empty(labels[0][0]["targets"].shape),
-                            }
-                        )
+                        self.generate_no_event_window()
                         for _ in range(max_n_windows - n_windows)
                     ],
                 )

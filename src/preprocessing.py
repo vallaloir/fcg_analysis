@@ -1,11 +1,14 @@
 """File containing the preprocessing as close as possible to MATLAB code
-provided by FOSTER authors."""
+provided by FOSTER authors. It also contains the implementations for windowing
+and resampling the signal or formatting the labels as required."""
+
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
 from scipy.signal import butter, filtfilt, oaconvolve, resample_poly
 from tensordict import TensorDict
-from torch import empty, tensor
+from torch import tensor
 from torch.nn.functional import pad
 
 from src.enums import Device, Task
@@ -165,7 +168,43 @@ def preprocess_labels2(
     window_in_s: float,
     stride: float,
     fm_patch_size: int,
-):
+    get_no_event_tensordict: Callable[[], TensorDict],
+) -> list[TensorDict]:
+    """Preprocesses labels and returns a list with as many TensorDicts as
+    windows. Each TensorDict contains a 'labels' tensor with the classes of
+    the events occurring in that window or the no_event class if none occurs
+    or less than the maximum. The 'times' tensor contains the time at which
+    the event of that type occurs (i.e. labels and times are aligned).
+
+    PARAMS
+    ------
+    subject : int
+        Value of the subject ID without 0 padding
+    labels_dir: str
+        Path to the directory containing the groundtruth labels
+    task: Task
+        Task indicating what type of task it is
+    n_samples: int
+        Number of samples in the signal for the subject
+    s_freq: int
+        Sampling frequency in Hz
+    window_in_s: float
+        Number of seconds in a window
+    stride: float
+        Percentage of the window that should overlap with next
+    fm_patch_size: int
+        Patch size of the foundation model in samples
+    get_no_event_tensordict: Callable[[], TensorDict]
+        Function to generate a TensorDict containing no_event events,
+        as many as expected possible at most in the window
+
+    RETURN
+    ------
+    List of TensorDicts with the events that occurred in each window or
+    no_event / None, respectively for labels and times. All have the same
+    number of events between windows, the assumed maximum possible for the
+    window length, and if less occurred, it is filled with no_event events.
+    """
     all_label_data = pd.read_csv(f"{labels_dir}/sub{subject:03}.csv")
     window_size = window_in_s * s_freq
     first_idx_of_window = np.arange(
@@ -182,19 +221,9 @@ def preprocess_labels2(
     )
     window_idxs = event_idx_mask[1]
     windows_shape = first_idx_of_window.flatten().shape
-    # TODO: adjust value for Respiratory window
-    n_possible_events_in_window = (
-        int(window_in_s / 0.3 if task == Task.Cardiac else 1) + 1
-    )
-    targets = [
-        TensorDict(
-            {
-                "labels": empty(n_possible_events_in_window),
-                "targets": empty(n_possible_events_in_window),
-            }
-        )
-        for _ in range(windows_shape[0])
-    ]
+    targets = [get_no_event_tensordict() for _ in range(windows_shape[0])]
+    n_possible_events_in_window = targets[0]["labels"].shape[0]
+    no_event_class = targets[0]["labels"][0]
     unique_window_idxs, indices = np.unique(window_idxs, return_index=True)
     events_in_windows = np.split(
         list(
@@ -211,16 +240,16 @@ def preprocess_labels2(
                 "labels": pad(
                     tensor(events_in_window[:, 0].flatten()),
                     [0, n_possible_events_in_window - events_in_window.shape[0]],
-                    value=None,
+                    value=no_event_class,
                 ),
-                "targets": pad(
+                "times": pad(
                     tensor(
                         (events_in_window[:, 1].flatten() // fm_patch_size)
                         / ((window_size - 1) // fm_patch_size)
                     ),
                     [0, n_possible_events_in_window - events_in_window.shape[0]],
                     value=None,
-                ),
+                ).float(),
             }
         )
     return targets

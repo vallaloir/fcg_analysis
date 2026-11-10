@@ -2,6 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from tensordict import TensorDict
 
 from src.enums import Device, Task
 from src.preprocessing import (
@@ -65,8 +66,12 @@ class FOSTERConfig:
             [int, str, Task, int, int, float, float],
             tuple[list[np.array], list[np.array]],
         ]
+        | Callable[
+            [int, str, Task, int, int, float, float, int, Callable[[], TensorDict]],
+            list[TensorDict],
+        ]
         | None
-    ) = preprocess_labels2  # TODO: fix signature
+    ) = preprocess_labels2
     device: Device = Device.PZT
     window_in_s: float = 0.512
     stride: float = 0.5  # Expected to be [0, 1)
