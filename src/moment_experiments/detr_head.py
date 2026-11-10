@@ -1,5 +1,6 @@
+import numpy as np
 from scipy.optimize import linear_sum_assignment
-from torch import as_tensor, cat, cdist, empty, full, long, nn, no_grad, ones
+from torch import as_tensor, cdist, gather, nn, no_grad, ones
 
 
 class DETRHead(nn.Module):
@@ -104,106 +105,72 @@ def hungarian_match(
     logits = outputs["logits"]
     times = outputs["times"]
 
-    B, Q, C = logits.shape
+    B, W, E, C = logits.shape
 
     probabilities = logits.softmax(-1)
 
     indices = []
 
+    target_labels = targets["labels"].to(logits.device)
+    target_times = targets["times"].to(times.device)
+
+    # Classification cost between each output assignments and real targets in
+    # window. target_labels needs to allow for all the combinations (i.e. ExE)
+    cls_cost = gather(
+        -probabilities, -1, target_labels.unsqueeze(2).expand(-1, -1, E, -1)
+    )
+
+    # Temporal localization cost between each output assignments
+    # and real targets in window
+    time_cost = cdist(times.unsqueeze(-1), target_times.unsqueeze(-1), p=1)
+
+    # Calculate the total cost for each combination of output and target
+    # and move it to CPU and NumPy for using Scipy function to find the best index
+    total_cost = (cost_class * cls_cost + cost_time * time_cost).cpu().numpy()
+
+    # Use Hungarian algorithm to find which output index corresponds to
+    # each real target in each window
+    indices = np.empty((B, W, E))
     for b in range(B):
-        target_labels = targets[b]["labels"].to(logits.device)
+        for w in range(W):
+            # linear_sum_assignment requires a 2D matrix, not larger
+            row_idxs, col_idxs = linear_sum_assignment(total_cost[b, w])
 
-        target_times = targets[b]["times"].to(times.device)
+            # Resort the row indices to be as in outputs: put the column index
+            # (i.e. target index) for the corresponding row (i.e. output index)
+            indices[b, w, row_idxs] = col_idxs
 
-        if len(target_labels) == 0:
-            indices.append(
-                (
-                    empty(0, dtype=long),
-                    empty(0, dtype=long),
-                )
-            )
-            continue
-
-        # Classification cost
-        cls_cost = -probabilities[b][:, target_labels]
-
-        # Temporal localization cost
-        time_cost = cdist(
-            times[b].unsqueeze(-1),
-            target_times.unsqueeze(-1),
-            p=1,
-        )  # TODO: this might need adjusting to if it is within 8 ms if I don't use the CNN fusion
-
-        total_cost = cost_class * cls_cost + cost_time * time_cost
-
-        # TODO: what is this doing exactly?
-        row_idx, col_idx = linear_sum_assignment(total_cost.cpu().numpy())
-
-        indices.append(
-            (
-                as_tensor(row_idx, dtype=long),
-                as_tensor(col_idx, dtype=long),
-            )
-        )
-
-    return indices
+    return as_tensor(indices, dtype=int, device=logits.device)
 
 
-# TODO: not too checked from here onwards
 def detr_loss(outputs, targets, no_event_weight=0.2, time_weight=5.0):
     logits = outputs["logits"]
     times = outputs["times"]
 
-    B, Q, C = logits.shape
+    B, W, E, C = logits.shape
     device = logits.device
 
+    # Apply the Hungarian algorithm to find which event
+    # corresponds to which output within each window
     indices = hungarian_match(outputs, targets)
 
-    # Initialise all queries as predicting no-event
-    class_targets = full(
-        (B, Q),
-        C - 1,
-        dtype=long,
-        device=device,
-    )
-
-    matched_times = []
-    matched_predictions = []
-
-    for b, (src_idx, tgt_idx) in enumerate(indices):
-        if len(src_idx) == 0:
-            continue
-
-        src_idx = src_idx.to(device)
-        tgt_idx = tgt_idx.to(device)
-
-        labels = targets[b]["labels"].to(device)
-        target_times = targets[b]["times"].to(device)
-
-        class_targets[b, src_idx] = labels[tgt_idx]
-
-        matched_predictions.append(times[b, src_idx])
-        matched_times.append(target_times[tgt_idx])
+    # Obtain the matched classes and times,
+    # concatenating along batch and window dimensions for the latter
+    class_targets = gather(targets["labels"].to(device), -1, indices)
+    true_times = gather(targets["times"].to(device), -1, indices).flatten()
+    pred_times = times.to(device).flatten()
 
     class_weights = ones(C, device=device)
     class_weights[-1] = no_event_weight
 
+    # Calculate individual losses before combining them
     loss_class = nn.functional.cross_entropy(
-        logits.transpose(1, 2),
-        class_targets,
+        logits.reshape(B * W * E, C),
+        class_targets.flatten(),
         weight=class_weights,
     )
 
-    if matched_times:
-        pred_times = cat(matched_predictions)
-        true_times = cat(matched_times)
-
-        loss_time = nn.functional.l1_loss(
-            pred_times,  # TODO: here there would be need to adjust for the 8 ms window?
-            true_times,
-        )
-    else:
-        loss_time = times.sum() * 0.0  # TODO: why? Isn't it better to just put 0?
+    loss_time = nn.functional.l1_loss(pred_times, true_times)
 
     total_loss = loss_class + time_weight * loss_time
 
