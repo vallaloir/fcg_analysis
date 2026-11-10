@@ -3,11 +3,14 @@ import torch
 
 class MomentBackbone(torch.nn.Module):
     # TODO: check moment_dim is correct
-    def __init__(self, moment_model, moment_dim=1024, freeze_moment=True):
+    def __init__(
+        self, moment_model, moment_dim=1024, freeze_moment=True, upsample=True
+    ):
         super().__init__()
         self.moment = moment_model
         self.moment_projection = torch.nn.Linear(moment_dim, 128)
         self.freeze_moment = freeze_moment
+        self.upsample = upsample
 
         if freeze_moment:
             for p in self.moment.parameters():
@@ -32,12 +35,13 @@ class MomentBackbone(torch.nn.Module):
         h_moment = h_moment.reshape(B * W, D, P)
 
         # Upsample to original sample resolution
-        h_moment = torch.nn.functional.interpolate(
-            h_moment,
-            size=x.shape[-1],
-            mode="linear",
-            align_corners=False,
-        )
+        if self.upsample:
+            h_moment = torch.nn.functional.interpolate(
+                h_moment,
+                size=x.shape[-1],
+                mode="linear",
+                align_corners=False,
+            )
 
         return h_moment
 

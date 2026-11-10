@@ -33,7 +33,9 @@ def control_randomness(seed: int = 42) -> None:
     backends.cudnn.benchmark = False
 
 
-def load_model(head_type: HEAD_TYPE, device: Literal["cpu", "cuda"]) -> DETRHead:
+def load_model(
+    head_type: HEAD_TYPE, device: Literal["cpu", "cuda"], upsample: bool
+) -> DETRHead:
     """TODO"""
     moment = MOMENTPipeline.from_pretrained(
         "AutonLab/MOMENT-1-large",
@@ -47,6 +49,7 @@ def load_model(head_type: HEAD_TYPE, device: Literal["cpu", "cuda"]) -> DETRHead
         moment_model=moment,
         moment_dim=moment_dim,
         freeze_moment=True,
+        upsample=upsample,
     )
 
     if head_type == "detr":
@@ -107,9 +110,10 @@ def main():
     # Variables to be converted to arguments
     head_type: HEAD_TYPE = "detr"
     task: Task = Task.Cardiac
+    upsample: bool = False
 
     device = "cuda" if cuda.is_available() else "cpu"
-    model = load_model(head_type, device)
+    model = load_model(head_type, device, upsample)
     loss_fn = (
         detr_loss
         if head_type == "detr"
@@ -121,7 +125,7 @@ def main():
     # the initialisation of the model before defining the optimiser
     train_loader, test_loader = get_dataset_loaders(
         task,
-        model.backbone.moment.patch_len,
+        1 if upsample else model.backbone.moment.patch_len,
     )
     model.define_max_number_of_events_in_window(
         train_loader.dataset.generate_no_event_window()["labels"].shape[0]
