@@ -181,6 +181,22 @@ uv run --group soter python soter_experiments/train_temporal_head.py \
 
 Remove `--max-batches` to process all available windows. Keep downloaded checkpoints and generated run outputs out of Git.
 
+## MOMENT EXPERIMENTS
+
+This is a training pipeline for time-series foundation models, right now only MOMENT. It imports FCG component extraction from `src/preprocessing.py` and uses the designed datasets and data loaders. The latter are specific for each task and device as defined in `src/foster_config.py`, even if it could be overwritten in `moment_pipeline.py` within the `get_dataset_loaders` function.
+
+`src/moment_experiments/moment_pipeline.py` trains a DETR head on frozen (or not) MOMENT patch features to predict event scores at each sample (if `upsample=True` when initialising the model) or patch (if `upsample=False`). Now it is hard-coded for the cardiac task, but it will be an argument to be passed when running it. For now it only implements a single step for the whole training dataset. Further extensions should include a validation set and multiple steps.
+
+`src/moment_experiments/detr_head.py` defines the functionality for the DETR head, including a backbone model (`MomentBackbone` for now). The DETR head is based on a thin transformer architecture (2 encoder/decoder layers and 3 queries) with a classification and a temporal head. The classification head is a single linear layer to classify the detected events, it can predict up to $\lfloor\frac{0.3}{\text{s in window}}\rfloor + 1$ for the cardiac task, which by default is 2. 0.3 is considered as an upper limit for heart rate (i.e. 200 bpm). The temporal head is a MLP with a final sigmoid layer that predicts the normalised sample of the event classified by the classification head as a ratio between 0 and 1, with 1 corresponding to the last sample in the window.
+
+`src/moment_experiments/moment_backbone.py` is now focused on MOMENT but it could easily be made generalisable to allow any foundation model. It may need adjustments in the forward method in that case. It allows to define whether the frozen model should be used or not and caches the embeddings in the first case, since it is not possible to obtain MOMENT embeddings on a CPU (even if using the frozen model only). It is also possible to define whether the returned embeddings are just at the patch level (8 samples in the case of MOMENT) or at sample level with the `upsample` parameter.
+
+### Run a pipeline check
+
+```bash
+uv run --group moment python -m src.moment_experiments.moment_pipeline
+```
+
 ## FOR CONTRIBUTORS
 
 Install the recommended Ruff extension (charliermarsh.ruff) for linting and formatting and it is set so that it does it automatically on save.
