@@ -127,9 +127,10 @@ def main():
         task,
         1 if upsample else model.backbone.moment.patch_len,
     )
-    model.define_max_number_of_events_in_window(
-        train_loader.dataset.generate_no_event_window()["labels"].shape[0]
-    )
+    ## generate_no_event_window contains the logic to know how many
+    ## potential events there can be in a window
+    no_event_window_labels = train_loader.dataset.generate_no_event_window()["labels"]
+    model.define_max_number_of_events_in_window(no_event_window_labels.shape[0])
 
     optimizer = optim.AdamW(
         [p for p in model.parameters() if p.requires_grad],
@@ -152,7 +153,7 @@ def main():
 
         outputs = model(x, subject_ids)
         print("got outputs")
-        loss = loss_fn(outputs, targets)
+        loss = loss_fn(outputs, targets, no_event_window_labels[0])
         print("got loss")
         if head_type == "detr":
             loss = loss["loss"]

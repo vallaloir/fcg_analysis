@@ -248,7 +248,7 @@ def preprocess_labels2(
                         / ((window_size - 1) // fm_patch_size)
                     ),
                     [0, n_possible_events_in_window - events_in_window.shape[0]],
-                    value=None,
+                    value=0,
                 ).float(),
             }
         )

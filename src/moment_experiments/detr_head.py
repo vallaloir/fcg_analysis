@@ -1,6 +1,6 @@
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from torch import as_tensor, cdist, gather, nn, no_grad, ones
+from torch import as_tensor, cdist, gather, nn, no_grad, ones, tensor
 
 
 class DETRHead(nn.Module):
@@ -109,8 +109,6 @@ def hungarian_match(
 
     probabilities = logits.softmax(-1)
 
-    indices = []
-
     target_labels = targets["labels"].to(logits.device)
     target_times = targets["times"].to(times.device)
 
@@ -143,7 +141,13 @@ def hungarian_match(
     return as_tensor(indices, dtype=int, device=logits.device)
 
 
-def detr_loss(outputs, targets, no_event_weight=0.2, time_weight=5.0):
+def detr_loss(
+    outputs: tensor,
+    targets: tensor,
+    no_event_label: int,
+    no_event_weight=0.2,
+    time_weight=5.0,
+):
     logits = outputs["logits"]
     times = outputs["times"]
 
@@ -153,12 +157,15 @@ def detr_loss(outputs, targets, no_event_weight=0.2, time_weight=5.0):
     # Apply the Hungarian algorithm to find which event
     # corresponds to which output within each window
     indices = hungarian_match(outputs, targets)
+    is_not_no_event = targets["labels"] == no_event_label
 
     # Obtain the matched classes and times,
     # concatenating along batch and window dimensions for the latter
     class_targets = gather(targets["labels"].to(device), -1, indices)
-    true_times = gather(targets["times"].to(device), -1, indices).flatten()
-    pred_times = times.to(device).flatten()
+    true_times = (
+        gather(targets["times"], -1, indices)[is_not_no_event].to(device).flatten()
+    )
+    pred_times = times[is_not_no_event].to(device).flatten()
 
     class_weights = ones(C, device=device)
     class_weights[-1] = no_event_weight

@@ -106,7 +106,7 @@ class FOSTERDataset(Dataset):
                 "labels": torch.tensor(
                     [no_event_class for _ in range(n_possible_events_in_window)]
                 ),
-                "times": torch.empty(n_possible_events_in_window).float(),
+                "times": torch.zeros(n_possible_events_in_window).float(),
             }
         )
 
