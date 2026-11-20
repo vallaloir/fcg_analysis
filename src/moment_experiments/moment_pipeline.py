@@ -1,10 +1,13 @@
 import os
 import random
+from datetime import datetime
+from time import time
 from typing import Literal
 
 import numpy as np
+import pandas as pd
 from momentfm import MOMENTPipeline
-from torch import backends, cuda, manual_seed, nn, no_grad, optim, utils
+from torch import backends, cuda, manual_seed, nn, no_grad, optim, save, utils
 from torch.utils.data import DataLoader
 
 from src.enums import Phase, Task
@@ -138,41 +141,83 @@ def main():
     ## potential events there can be in a window
     no_event_window_labels = train_loader.dataset.generate_no_event_window()["labels"]
     model.define_max_number_of_events_in_window(no_event_window_labels.shape[0])
+    no_event_label = no_event_window_labels[0]
 
     optimizer = optim.AdamW(
         [p for p in model.parameters() if p.requires_grad],
         lr=1e-4,
         weight_decay=1e-4,
     )
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=8, threshold=0.001, min_lr=1e-6
+    )
 
-    # TRAINING
-    for x, x_lengths, targets, target_lengths, subject_ids in train_loader:
-        x = x.to(device)
-        targets = targets.to(device)
-
-        optimizer.zero_grad()
-
-        outputs = model(x, subject_ids)
-        loss = loss_fn(outputs, targets, no_event_window_labels[0])
-        if head_type == "detr":
-            loss = loss["loss"]
-
-        loss.backward()
-
-        grad = nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        # print("Gradient norm:", grad.item())
-        optimizer.step()
-
-    # VALIDATION
-    model.eval()
-    with no_grad():
-        for x, x_lengths, targets, target_lengths, subject_ids in val_loader:
+    models_dir = "src/moment_experiments/saved_models/"
+    os.makedirs(models_dir, exist_ok=True)
+    n_steps = 300
+    train_losses = np.zeros((n_steps,))
+    val_losses = np.zeros((n_steps,))
+    best_val_loss = np.inf
+    n_train_subjects = len(train_loader.dataset)
+    n_val_subjects = len(val_loader.dataset)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    for step in range(n_steps):
+        epoch_start_time = time()
+        # TRAINING
+        model.train(True)
+        train_loss = 0
+        for x, x_lengths, targets, target_lengths, subject_ids in train_loader:
             x = x.to(device)
             targets = targets.to(device)
+
+            optimizer.zero_grad()
+
             outputs = model(x, subject_ids)
-            loss = loss_fn(outputs, targets, no_event_window_labels[0])
+            loss = loss_fn(outputs, targets, no_event_label)
+            n_events_in_subject = sum(targets["labels"] != no_event_label)
             if head_type == "detr":
                 loss = loss["loss"]
+
+            loss.backward()
+            train_loss += loss.item() / n_events_in_subject
+
+            grad = nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            # print("Gradient norm:", grad.item())
+            optimizer.step()
+
+        train_losses[step] = train_loss / n_train_subjects
+
+        # VALIDATION
+        model.eval()
+        val_loss = 0
+        with no_grad():
+            for x, x_lengths, targets, target_lengths, subject_ids in val_loader:
+                x = x.to(device)
+                targets = targets.to(device)
+                outputs = model(x, subject_ids)
+                loss = loss_fn(outputs, targets, no_event_label)
+                n_events_in_subject = sum(targets["labels"] != no_event_label)
+                if head_type == "detr":
+                    loss = loss["loss"]
+                val_loss += loss / n_events_in_subject
+        val_losses[step] = val_loss / n_val_subjects
+        scheduler.step(val_losses[step])
+
+        with open(f"{models_dir}run_{timestamp}.log", "a") as f:
+            print(
+                f"LOSS train: {train_losses[step]} validation: {val_losses[step]} for epoch {step + 1}/{n_steps} in {time() - epoch_start_time} s with LR {optimizer.param_groups[0]['lr']}",
+                file=f,
+            )
+
+        # Save best model
+        if val_losses[step] < best_val_loss:
+            best_val_loss = val_losses[step]
+            model_path = f"{models_dir}model_{timestamp}_{step}.pt"
+            save(model.state_dict(), model_path)
+
+    pd.DataFrame({"train_loss": train_losses, "val_loss": val_losses}).to_csv(
+        f"{models_dir}loss_detr_{timestamp}.csv"
+    )
 
 
 if __name__ == "__main__":
