@@ -163,6 +163,8 @@ def main():
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     for step in range(n_steps):
         epoch_start_time = time()
+        other_train_losses = []
+        other_val_losses = []
         # TRAINING
         model.train(True)
         train_loss = 0
@@ -176,6 +178,12 @@ def main():
             loss = loss_fn(outputs, targets, no_event_label)
             n_events_in_subject = sum(targets["labels"] != no_event_label)
             if head_type == "detr":
+                other_train_losses.append(
+                    (
+                        loss["loss_class"].detach().item() / n_events_in_subject,
+                        loss["loss_time"].detach().item() / n_events_in_subject,
+                    )
+                )
                 loss = loss["loss"]
 
             loss.backward()
@@ -198,14 +206,30 @@ def main():
                 loss = loss_fn(outputs, targets, no_event_label)
                 n_events_in_subject = sum(targets["labels"] != no_event_label)
                 if head_type == "detr":
+                    other_val_losses.append(
+                        (
+                            loss["loss_class"].detach().item() / n_events_in_subject,
+                            loss["loss_time"].detach().item() / n_events_in_subject,
+                        )
+                    )
                     loss = loss["loss"]
                 val_loss += loss / n_events_in_subject
         val_losses[step] = val_loss / n_val_subjects
         scheduler.step(val_losses[step])
 
         with open(f"{models_dir}run_{timestamp}.log", "a") as f:
+            other_train_losses_str = (
+                f" (class: {sum(loss[0] for loss in other_train_losses) / n_val_subjects}, time: {sum(loss[1] / n_val_subjects for loss in other_train_losses)})"
+                if head_type == "detr"
+                else ""
+            )
+            other_val_losses_str = (
+                f" (class: {sum(loss[0] for loss in other_val_losses) / n_val_subjects}, time: {sum(loss[1] / n_val_subjects for loss in other_val_losses)})"
+                if head_type == "detr"
+                else ""
+            )
             print(
-                f"LOSS train: {train_losses[step]} validation: {val_losses[step]} for epoch {step + 1}/{n_steps} in {time() - epoch_start_time} s with LR {optimizer.param_groups[0]['lr']}",
+                f"LOSS train: {train_losses[step]}{other_train_losses_str} validation: {val_losses[step]}{other_val_losses_str} for epoch {step + 1}/{n_steps} in {time() - epoch_start_time} s with LR {optimizer.param_groups[0]['lr']}",
                 file=f,
             )
 
