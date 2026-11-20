@@ -6,8 +6,10 @@ from torch.utils.data import Dataset
 
 from src.enums import Phase, Task
 from src.foster_config import (
+    SUBJECTS_TO_BE_INVERTED,
     TEST_IDS,
     TRAIN_IDS,
+    VAL_IDS,
     FOSTERCardiacConfig,
     FOSTERRespiratoryConfig,
 )
@@ -22,11 +24,23 @@ class FOSTERDataset(Dataset):
         # Code to generate the random test and train-validation splits
         # (no random seed, so exact same splits are probably not obtained again)
         # params = pd.read_excel(config.parameters_file)
-        # TRAIN_IDS, TEST_IDS = train_test_split(
+        # TRAIN_VAL_IDS, TEST_IDS = train_test_split(
         #     params["#ID sub"].values, shuffle=True, test_size=1/8
         # )
+        # TRAIN_IDS, VAL_IDS = train_test_split(
+        #     TRAIN_VAL_IDS, shuffle=True, test_size=1 / 5
+        # )
+        # print(TRAIN_IDS, VAL_IDS, TEST_IDS)
         self.phase = phase
-        self.ids = TEST_IDS if phase == Phase.Test else TRAIN_IDS
+        match phase:
+            case Phase.Train:
+                self.ids = TRAIN_IDS
+            case Phase.Validation:
+                self.ids = VAL_IDS
+            case Phase.Test:
+                self.ids = TEST_IDS
+            case _:
+                raise AttributeError(f"Unknown phase: {phase}")
         self.len = len(self.ids)
         self.params_filename = config.parameters_file
         self.data_dir = config.data_dir
@@ -55,6 +69,10 @@ class FOSTERDataset(Dataset):
                 self.device,
                 self.task,
             )
+
+            # Inverse polarity of subjects that need it
+            if subject_id in SUBJECTS_TO_BE_INVERTED:
+                preprocessed_data *= -1
             if self.make_windows:
                 windowed_data = self.make_windows(
                     preprocessed_data,
