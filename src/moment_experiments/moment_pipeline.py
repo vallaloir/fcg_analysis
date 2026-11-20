@@ -4,10 +4,10 @@ from typing import Literal
 
 import numpy as np
 from momentfm import MOMENTPipeline
-from torch import backends, cuda, manual_seed, nn, optim, utils
+from torch import backends, cuda, manual_seed, nn, no_grad, optim, utils
 from torch.utils.data import DataLoader
 
-from src.enums import Task
+from src.enums import Phase, Task
 from src.foster_config import FOSTERCardiacConfig, FOSTERRespiratoryConfig
 from src.foster_dataset import FOSTERDataset
 from src.moment_experiments.detr_head import DETRHead, detr_loss
@@ -67,7 +67,7 @@ def load_model(
 
 def get_dataset_loaders(
     task: Task, fm_patch_size: int
-) -> tuple[DataLoader, DataLoader]:
+) -> tuple[DataLoader, DataLoader, DataLoader]:
     """
     Defines the data loaders for training and testing.
 
@@ -83,27 +83,34 @@ def get_dataset_loaders(
     ------
     data_loader : DataLoader
         Data loader to load the training data
+    val_loader : DataLoader
+        Data loader to load the validation data
     test_loader : DataLoader
         Data loader to load the testing data
     """
-    # TODO: we might want a specific validation set for LoRA, then we should adapt what the train_loader loads, otherwise we don't need it
     args = (
-        FOSTERCardiacConfig(fm_patch_size=fm_patch_size)
+        FOSTERCardiacConfig(fm_patch_size=fm_patch_size, window_in_s=10, stride=0.1)
         if task == Task.Cardiac
-        else FOSTERRespiratoryConfig(fm_patch_size=fm_patch_size)
+        else FOSTERRespiratoryConfig(
+            fm_patch_size=fm_patch_size, window_in_s=10, stride=0.1
+        )
     )
 
     # Create dataloader for training and testing
-    train_dataset = FOSTERDataset(args, phase="train")
-    test_dataset = FOSTERDataset(args, phase="test")
+    train_dataset = FOSTERDataset(args, phase=Phase.Train)
+    val_dataset = FOSTERDataset(args, phase=Phase.Validation)
+    test_dataset = FOSTERDataset(args, phase=Phase.Test)
 
     train_loader = utils.data.DataLoader(
-        train_dataset, batch_size=2, shuffle=True, collate_fn=train_dataset.collate_fn
+        train_dataset, batch_size=1, shuffle=True, collate_fn=train_dataset.collate_fn
+    )
+    val_loader = utils.data.DataLoader(
+        val_dataset, batch_size=1, shuffle=True, collate_fn=val_dataset.collate_fn
     )
     test_loader = utils.data.DataLoader(
-        test_dataset, batch_size=2, shuffle=False, collate_fn=test_dataset.collate_fn
+        test_dataset, batch_size=1, shuffle=False, collate_fn=test_dataset.collate_fn
     )
-    return train_loader, test_loader
+    return train_loader, val_loader, test_loader
 
 
 def main():
@@ -123,7 +130,7 @@ def main():
 
     # Initialise data loaders to be able to complete
     # the initialisation of the model before defining the optimiser
-    train_loader, test_loader = get_dataset_loaders(
+    train_loader, val_loader, test_loader = get_dataset_loaders(
         task,
         1 if upsample else model.backbone.moment.patch_len,
     )
@@ -138,6 +145,7 @@ def main():
         weight_decay=1e-4,
     )
 
+    # TRAINING
     for x, x_lengths, targets, target_lengths, subject_ids in train_loader:
         x = x.to(device)
         targets = targets.to(device)
@@ -154,6 +162,17 @@ def main():
         grad = nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         # print("Gradient norm:", grad.item())
         optimizer.step()
+
+    # VALIDATION
+    model.eval()
+    with no_grad():
+        for x, x_lengths, targets, target_lengths, subject_ids in val_loader:
+            x = x.to(device)
+            targets = targets.to(device)
+            outputs = model(x, subject_ids)
+            loss = loss_fn(outputs, targets, no_event_window_labels[0])
+            if head_type == "detr":
+                loss = loss["loss"]
 
 
 if __name__ == "__main__":
