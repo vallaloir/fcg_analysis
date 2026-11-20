@@ -141,30 +141,19 @@ def main():
     for x, x_lengths, targets, target_lengths, subject_ids in train_loader:
         x = x.to(device)
         targets = targets.to(device)
-        # TODO: needs to be completely tested but should work
-        # print(
-        #     targets.device,
-        #     targets[0].device,
-        #     targets[0][0].device,
-        #     type(targets),
-        #     type(targets[0]),
-        #     type(targets[0][0]),
-        # )
+
+        optimizer.zero_grad()
 
         outputs = model(x, subject_ids)
-        print("got outputs")
         loss = loss_fn(outputs, targets, no_event_window_labels[0])
-        print("got loss")
         if head_type == "detr":
             loss = loss["loss"]
 
-        optimizer.zero_grad()
         loss.backward()
 
-        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-
+        grad = nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        # print("Gradient norm:", grad.item())
         optimizer.step()
-        print("completed step")
 
 
 if __name__ == "__main__":

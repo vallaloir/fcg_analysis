@@ -1,6 +1,6 @@
 import os
 
-import numpy as np
+# import numpy as np
 import torch
 
 
@@ -29,9 +29,9 @@ class MomentBackbone(torch.nn.Module):
     def forward(self, x, subject_ids):
         # Load embeddings from cache if available
         if self.freeze_moment:
-            print("Checking foundation model embeddings from cache...")
+            # DEBUG: print("Checking foundation model embeddings from cache...")
             if self.backbone_cache and not os.path.exists(self.backbone_cache):
-                print("Foundation model cache directory created...")
+                # DEBUG: print("Foundation model cache directory created...")
                 os.mkdir(self.backbone_cache)
             h_moment_cached_list = []
             missing_subject_idxs = []
@@ -41,17 +41,23 @@ class MomentBackbone(torch.nn.Module):
                     self.backbone_cache, f"{subject_id}.pt"
                 )
                 if os.path.exists(subject_file_path):
-                    subject_moment = torch.load(subject_file_path)
+                    # Allow to load them without GPU also if needed
+                    if torch.cuda.is_available():
+                        subject_moment = torch.load(subject_file_path)
+                    else:
+                        subject_moment = torch.load(
+                            subject_file_path, map_location=torch.device("cpu")
+                        )
                     h_moment_cached_list.append(subject_moment)
                     cached_idxs.append(i)
                 else:
                     missing_subject_idxs.append(i)
 
             if len(missing_subject_idxs) > 0:
-                missing_subject_ids = np.array(subject_ids)[missing_subject_idxs]
-                print(
-                    f"Running foundation model for subjects: {missing_subject_ids}..."
-                )
+                # missing_subject_ids = np.array(subject_ids)[missing_subject_idxs]
+                # DEBUG: print(
+                #     f"Running foundation model for subjects: {missing_subject_ids}..."
+                # )
                 with torch.no_grad():
                     moment_out = self.moment.embed(
                         x_enc=x[missing_subject_idxs], reduction="none"
@@ -60,7 +66,7 @@ class MomentBackbone(torch.nn.Module):
                 h_moment = moment_out.embeddings  # [B, W, P, D]
                 # Combine both cached and calculated to build the batch if needed
                 if len(missing_subject_idxs) < len(subject_ids):
-                    print("Combining cached and run embeddings...")
+                    # DEBUG: print("Combining cached and run embeddings...")
                     h_moment_list = []
                     for i, subject_id in enumerate(subject_ids):
                         if i in missing_subject_idxs:
@@ -80,15 +86,15 @@ class MomentBackbone(torch.nn.Module):
             if len(missing_subject_idxs) != len(subject_ids):
                 h_moment = torch.stack(h_moment_list)
             else:
-                print("Caching all the embeddings in the batch...")
+                # DEBUG: print("Caching all the embeddings in the batch...")
                 for i, subject_id in enumerate(subject_ids):
                     torch.save(
                         h_moment[i],
                         os.path.join(self.backbone_cache, f"{subject_id}.pt"),
                     )
-            print("Raw embeddings obtained!")
+            # DEBUG: print("Raw embeddings obtained!")
         else:
-            print("Calculating embeddings from foundation model...")
+            # DEBUG: print("Calculating embeddings from foundation model...")
             moment_out = self.moment.embed(x_enc=x, reduction="none")
             # [B, W, P, D] where
             # P=patches used by the model, e.g. 8-sample patches for MOMENT, D=moment_dim

@@ -78,7 +78,7 @@ class DETRHead(nn.Module):
         queries = self.query_embed.weight.unsqueeze(0)
         # Query and decode each window and patch/sample, not just subjects,
         # but decoder accepts 3D-tensors at most
-        queries = queries.expand(B * W, -1, -1)
+        queries = queries.expand(B * W, -1, -1).to(memory.device)
         decoded = self.decoder(tgt=queries, memory=memory)
 
         # Classify event and find exact time
