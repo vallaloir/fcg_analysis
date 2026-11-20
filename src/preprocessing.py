@@ -109,64 +109,6 @@ def preprocess_labels(
     s_freq: int,
     window_in_s: float,
     stride: float,
-) -> tuple[list[np.array], list[np.array]]:
-    """Extracts the window indices and the sample indices within the window
-    for the required task and subject with a separate array per label type.
-
-    PARAMS
-    ------
-    subject : int
-        Subject ID number for which signal should be extracted
-    labels_dir : str
-        Directory where labels are stored
-    task : Task
-        Task for which the labels should be extracted
-    n_samples : int
-        Total number of samples in the resampled signal
-    s_freq : int
-        Resampling frequency
-    window_in_s : float
-        Number of seconds in a window
-    stride : float
-        Percentage that should overlap with previous window
-
-    RETURN
-    ------
-    Two lists of arrays containing the window indices at which an event occurs
-    and the indices within the window at which it occurs, respectively.
-    Within each list the different events of the task are sorted according to
-    the order of the list in the Task definition
-    """
-    all_label_data = pd.read_csv(f"{labels_dir}/sub{subject:03}.csv")
-    window_size = window_in_s * s_freq
-    first_idx_of_window = np.arange(
-        0, n_samples, int(window_size - stride * window_size)
-    )[None, :]
-    all_window_idxs, all_event_idxs_from_window_start = [], []
-    for label in task.value:
-        label_data = all_label_data.loc[all_label_data.event == label, :]
-        event_sample_idxs = np.array(label_data.time_s * s_freq)[:, None]
-        event_idx_from_window_start = event_sample_idxs - first_idx_of_window
-        event_idx_mask = np.where(
-            (0 <= event_idx_from_window_start)
-            & (event_idx_from_window_start < window_size)
-        )
-        event_idx_from_window_start = event_idx_from_window_start[
-            *event_idx_mask
-        ].astype(int)
-        all_event_idxs_from_window_start.append(event_idx_from_window_start)
-        all_window_idxs.append(event_idx_mask[1])
-    return all_window_idxs, all_event_idxs_from_window_start
-
-
-def preprocess_labels2(
-    subject: int,
-    labels_dir: str,
-    task: Task,
-    n_samples: int,
-    s_freq: int,
-    window_in_s: float,
-    stride: float,
     fm_patch_size: int,
     get_no_event_tensordict: Callable[[], TensorDict],
 ) -> list[TensorDict]:
