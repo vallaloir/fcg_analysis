@@ -176,12 +176,12 @@ def main():
 
             outputs = model(x, subject_ids)
             loss = loss_fn(outputs, targets, no_event_label)
-            n_events_in_subject = sum(targets["labels"] != no_event_label)
+            n_events_in_subject = (targets["labels"] != no_event_label).sum().item()
             if head_type == "detr":
                 other_train_losses.append(
                     (
-                        loss["loss_class"].detach().item() / n_events_in_subject,
-                        loss["loss_time"].detach().item() / n_events_in_subject,
+                        loss["loss_class"].item() / n_events_in_subject,
+                        loss["loss_time"].item() / n_events_in_subject,
                     )
                 )
                 loss = loss["loss"]
@@ -204,16 +204,16 @@ def main():
                 targets = targets.to(device)
                 outputs = model(x, subject_ids)
                 loss = loss_fn(outputs, targets, no_event_label)
-                n_events_in_subject = sum(targets["labels"] != no_event_label)
+                n_events_in_subject = (targets["labels"] != no_event_label).sum().item()
                 if head_type == "detr":
                     other_val_losses.append(
                         (
-                            loss["loss_class"].detach().item() / n_events_in_subject,
-                            loss["loss_time"].detach().item() / n_events_in_subject,
+                            loss["loss_class"].item() / n_events_in_subject,
+                            loss["loss_time"].item() / n_events_in_subject,
                         )
                     )
                     loss = loss["loss"]
-                val_loss += loss / n_events_in_subject
+                val_loss += loss.item() / n_events_in_subject
         val_losses[step] = val_loss / n_val_subjects
         scheduler.step(val_losses[step])
 
