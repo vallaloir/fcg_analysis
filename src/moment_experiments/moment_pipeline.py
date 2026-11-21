@@ -122,6 +122,8 @@ def main():
     task: Task = Task.Cardiac
     upsample: bool = False
 
+    control_randomness()
+
     device = "cuda" if cuda.is_available() else "cpu"
     model = load_model(head_type, device, upsample)
     loss_fn = (
@@ -154,7 +156,7 @@ def main():
 
     models_dir = "src/moment_experiments/saved_models/"
     os.makedirs(models_dir, exist_ok=True)
-    n_steps = 300
+    n_steps = 100
     train_losses = np.zeros((n_steps,))
     val_losses = np.zeros((n_steps,))
     best_val_loss = np.inf
