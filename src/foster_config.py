@@ -11,16 +11,16 @@ from src.preprocessing import (
     preprocess_subject,
 )
 
-SUBJECTS_TO_BE_INVERTED = [4, 6, 7, 9, 11, 20, 21, 22, 23, 24, 25, 37]
+SUBJECTS_TO_BE_INVERTED = [4, 6, 7, 9, 11, 20, 21, 22, 23, 24, 25, 35, 37]
 TRAIN_IDS = [
     21,
     13,
     28,
     7,
-    # 6,
+    # 6,  # Excluded: problematic polarity consistency.
     20,
-    # 39,
-    # 37,
+    # 39,  # Excluded: low signal quality.
+    # 37,  # Excluded: problematic polarity consistency.
     3,
     17,
     36,
@@ -28,7 +28,7 @@ TRAIN_IDS = [
     31,
     2,
     14,
-    # 35,
+    35,
     4,
     10,
     12,
@@ -36,13 +36,13 @@ TRAIN_IDS = [
     26,
     16,
     9,
-    # 1,
+    # 1,  # Excluded: low signal quality.
     34,
     22,
     5,
     33,
 ]
-VAL_IDS = [11, 8, 32, 23, 24]  # 19 (0), 29 (4)
+VAL_IDS = [11, 8, 32, 23, 24]  # Excluded: 19 and 29 (low signal quality).
 TEST_IDS = [25, 15, 27, 30, 38]
 
 
