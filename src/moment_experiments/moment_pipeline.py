@@ -24,7 +24,7 @@ def control_randomness(seed: int = 42) -> None:
 
     PARAMS
     ------
-    seed : in
+    seed : int
         Seed to be set
     """
     random.seed(seed)
@@ -242,7 +242,7 @@ def main():
             save(model.state_dict(), model_path)
 
     pd.DataFrame({"train_loss": train_losses, "val_loss": val_losses}).to_csv(
-        f"{models_dir}loss_detr_{timestamp}.csv"
+        f"{models_dir}loss_detr_{timestamp}.csv", index=False
     )
 
 
