@@ -193,6 +193,10 @@ uv run --group soter python -u soter_experiments/train_temporal_head.py \
 
 Use `--device cpu` for CPU execution. Omit `--max-batches` to process every eligible window per epoch.
 
+Training has two recording modes: full recordings by default, or `--first-300-sec` to use only complete windows within the first 300 seconds of each recording. Annotations beyond the limit are excluded from targets. Calibration and evaluation clips must fit inside the selected duration. Prediction start/duration options remain available for inspecting shorter clips.
+
+The duration is saved with the checkpoint and used by full-loss evaluation and prediction. Shared component preprocessing runs on the full recording before window selection; source CSVs are not modified.
+
 After selecting the best validation-loss head, the default cardiac postprocessing:
 
 1. Predicts validation intervals at offsets 30 s and 120 s (3 s each).
@@ -254,12 +258,6 @@ Cache identity hashes pretrained weights, configuration, SOTER source code, and 
 Each 512-sample window with 384 features occupies approximately **0.79 MB** (`512 × 384 × 4` bytes plus a small header). Allow disk space for the number of unique windows processed; the cache has no automatic eviction or compression. Signal preprocessing runs when a command starts. Cache files live under ignored `runs/` when using the example path. Capped shuffled training can encounter new windows each epoch; fixed validation windows can reuse features after their first pass.
 
 Cached embeddings have shape `[batch, samples, features]`; this is a feature cache, separate from `--save-scores`, which saves the current head's probabilities. Saving probabilities remains the lightest way to revisit plots/postprocessing settings for an already predicted interval.
-
-### Limit recording duration
-
-Training uses full recordings by default. Add `--recording-seconds 300` to use only complete windows within the first five minutes of each recording. Annotations beyond the limit are excluded from targets. Calibration and evaluation clips must fit inside the selected duration.
-
-The duration is saved with the checkpoint and used by full-loss evaluation and prediction. Shared component preprocessing runs on the full recording before window selection; source CSVs are not modified.
 
 ### Full validation loss without retraining
 

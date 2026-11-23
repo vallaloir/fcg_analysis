@@ -245,8 +245,8 @@ def make_manifest(args):
 
 def main(args):
     began = time.perf_counter()
-    if args.recording_seconds is not None and (not np.isfinite(args.recording_seconds) or args.recording_seconds <= 0):
-        raise ValueError('recording-seconds must be finite and positive')
+    if args.recording_seconds not in (None, 300.):
+        raise ValueError('Training supports full recordings or the first 300 seconds')
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -413,8 +413,9 @@ def parser():
                    help='FOSTER subject-specific Savitzky-Golay parameters')
     for key in ['fs', 'sigma']:
         p.add_argument('--'+key, type=float)
-    p.add_argument('--recording-seconds', type=float,
-                   help='Use only full windows within this many seconds from each recording start; saved for inference')
+    p.add_argument('--first-300-sec', action='store_const', const=300., default=None,
+                   dest='recording_seconds',
+                   help='Use the first 300 seconds for training/validation; default: full recordings')
     p.add_argument('--window', type=int, default=512)
     p.add_argument('--stride', type=int, default=256, help='Step between window starts, in samples')
     p.add_argument('--normalization', choices=['global_minmax', 'window_standardization'],
