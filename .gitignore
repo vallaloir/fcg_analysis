@@ -14,3 +14,7 @@ FOSTER/
 
 # Training runs
 soter_experiments/runs/
+
+# Private local development checks
+soter_experiments/local_checks/
+soter_experiments/reports/

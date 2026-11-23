@@ -1,4 +1,0 @@
-participant_id,signal_csv,label_csv,split
-sub003,../FOSTER_dataset_CSV/sub003.csv,../ground_truth/labels_reviewed/sub003.csv,train
-sub004,../FOSTER_dataset_CSV/sub004.csv,../ground_truth/labels_reviewed/sub004.csv,train
-sub040,../FOSTER_dataset_CSV/sub040.csv,../ground_truth/labels_reviewed/sub040.csv,val

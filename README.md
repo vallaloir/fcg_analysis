@@ -122,72 +122,171 @@ Added marks go at the mouse position, or at the centre of the view if the pointe
 - Auto labels in `ground_truth/labels/` are never modified, and rerunning `make_labels` overwrites only `labels/`.
 - Downstream code should use `labels_reviewed/subXXX.csv` when it exists, and fall back to `labels/subXXX.csv` otherwise.
 
+## SHARED TIMESTAMP EVALUATION
+
+[EvaluationConfig](src/evaluation_config.py) defines the task, split, matching tolerance (default ±50 ms), and evaluation intervals. By default, `intervals=None` evaluates full supplied recordings without time filtering; supply complete predictions and ground-truth annotations. Optional intervals use original recording timestamps and are half-open: `[begin, end)`. For the first five minutes, explicitly use `(recording_start, recording_start + 300)`. Subject membership comes from the shared lists in [foster_config.py](src/foster_config.py). Annotations are the ground-truth event labels and timestamps.
+
+[event_evaluation.py](src/event_evaluation.py) evaluates model-independent tables with columns `participant_id` (`subXXX`), `event`, and `time_s`. Prediction scores are optional. It matches predictions to annotations separately for each subject and event, maximizing the number of one-to-one matches within tolerance, then minimizing total absolute timing error. Duplicate detections count as false positives; unmatched annotations count as false negatives. Tolerance affects evaluation only, never predicted timestamps.
+
+```mermaid
+flowchart TD
+    A[Model-specific inference] --> B[Model-specific postprocessing]
+    B --> C[Prediction timestamp table]
+    C --> F[Shared timestamp matching]
+    D[Annotations] --> F
+    E[Evaluation config: events, subjects, intervals, tolerance] --> F
+    F --> G[Metrics and timing errors]
+```
+
+`evaluate_predictions(predictions, annotations, config)` returns per-subject/event metrics, pooled precision/recall/F1, their average across subjects, and signed timing errors in milliseconds. Undefined recall/F1 for subjects without reference events are excluded from the corresponding average. Supply complete inference coverage and annotations for every configured subject/interval: subjects with no predictions are still evaluated. This function does not run inference, load labels, or fit thresholds.
+
+SOTER uses `evaluate_recording` for each recording and the shared aggregation functions for its summary exports. The run's saved manifest selects subjects; prediction bounds and `--tolerance-ms` define the evaluation interval and tolerance. `EvaluationConfig(subjects=(11, 32))` explicitly selects subjects, including assignments saved with a checkpoint; otherwise the shared split is used. Rows for other subject IDs are rejected. Use `evaluate_predictions` to evaluate complete exported tables. Postprocessing calibration is model-specific and uses the same timestamp matcher.
+
+A future MOMENT/DETR adapter should convert query class IDs to event names and window-relative times to original recording timestamps, reject no-event queries, and handle confidence filtering and overlapping-window duplicates using validation-selected settings. It can then supply the same table to the shared evaluator. This adapter is not implemented. Calibration and reported evaluation intervals should be separate; test data must not tune postprocessing.
+
 ## SOTER EXPERIMENTS
 
-> **Prototype:** this is an initial training pipeline. It imports component extraction from `preprocessing.py`; manifest loading and windowing remain specific to this experiment.
+The pipeline uses shared FOSTER signal preprocessing and windowing, trains a temporal CNN on frozen SOTER features, and calibrates postprocessing to turn channel scores into labelled timestamps.
 
-`soter_experiments/train_temporal_head.py` trains a small 1D CNN on frozen SOTER temporal features to predict event scores at each sample. Both tasks use PZT only and call `extract_FCG_components` from the unchanged `preprocessing.py`, using each participant's Savitzky–Golay parameters from `Info_SG_foster.xlsx`:
+- `model.py`: frozen SOTER loading/feature extraction and the temporal CNN head, independent of FOSTER.
+- `feature_cache.py`: reusable on-demand disk caching of frozen features.
+- `input_processing.py`: window normalization and signal polarity correction.
+- `inference.py`: window scoring, overlap averaging, and validation clip preparation.
+- `train_temporal_head.py`: dataset adapter, Gaussian targets, normalization, head training, and post-training postprocessing calibration.
+- `postprocessing.py`: overlap averaging, score-to-timestamp conversion, and binding postprocessing settings to a checkpoint.
+- `calibration.py`: cardiac sound-gate/class-margin selection and post-training export of postprocessing settings.
+- `predict_temporal_head.py`: label-free recording inference and optional annotation-based evaluation.
+- `inspect.ipynb`: lightweight viewer for saved losses, postprocessing settings, and predictions.
 
-- `--task cardiac`: select `HS_PZT` (30–200 Hz heart-sound component), then resample to 1 kHz.
-- `--task respiration`: select `FRG_PZT` (the extracted force respirogram), then resample to 20 Hz.
-
-Extraction runs at the native sampling rate, including the shared 50 Hz harmonic removal. Polyphase resampling provides anti-alias filtering and retains the original timestamp origin for label alignment. No additional task-specific bandpass is applied. Training-only MinMax normalization follows resampling, and overlapping 512-sample windows use Gaussian targets centred on the event timestamps. At the default rates, each window spans 0.512 seconds for cardiac and 25.6 seconds for respiration.
-
-Use `--parameters-file` to override the spreadsheet (default: the repository's `Info_SG_foster.xlsx`), and `--fs` to override the output sampling rate (cardiac requires greater than 400 Hz). The former `--channels`, `--low`, and `--high` options are removed: the sensor is PZT and filtering is defined by the shared extraction function. Run metadata records the selected component and subject-specific smoothing parameters.
-
-This is an initial training scaffold: it saves a head checkpoint, loss history, run configuration, and a prediction preview. Full-recording prediction aggregation and event-level evaluation are not yet implemented.
+Both tasks use PZT. Cardiac inputs are HS_PZT (30–200 Hz), resampled to 1 kHz, with S1/S2 targets. Respiratory inputs are FRG_PZT at 20 Hz, with inspiration/expiration targets. Default windows contain 512 samples, with a 256-sample step: 0.512 s for cardiac and 25.6 s for respiration.
 
 ### Setup
 
-Clone the SOTER source separately and download its pretrained checkpoint:
+Clone SOTER separately and obtain the pretrained files:
 
 ```bash
 git clone https://github.com/SII-fkchen/SOTER.git /path/to/SOTER
-
 uv sync --group soter
-uv run --group soter hf download SII-fkchen/SOTER \
-  config.json model.safetensors
+uv run --group soter hf download SII-fkchen/SOTER config.json model.safetensors
 ```
 
-The download command prints the cached checkpoint directory. Use that directory for `--checkpoint`, and the cloned repository root for `--soter-repo`.
+Use the downloaded directory as `--checkpoint` and the clone root as `--soter-repo`.
 
-### Manifest
+### Train and calibrate a new head
 
-Create `soter_experiments/manifest.csv` with one row per recording:
+Training uses `TRAIN_IDS`, `VAL_IDS`, and `TEST_IDS` from [foster_config.py](src/foster_config.py), which also defines subject exclusions and signal polarity. The configured split has 24 training, 5 validation and 5 reserved test subjects. Each run saves its subject assignments and inversion list for reproducibility. The seed controls initialization and training shuffling.
 
-```csv
-participant_id,signal_csv,label_csv,split
-sub003,../FOSTER_dataset_CSV/sub003.csv,../ground_truth/labels_reviewed/sub003.csv,train
-sub004,../FOSTER_dataset_CSV/sub004.csv,../ground_truth/labels_reviewed/sub004.csv,train
-sub040,../FOSTER_dataset_CSV/sub040.csv,../ground_truth/labels_reviewed/sub040.csv,val
-```
+`--data-dir` defaults to `FOSTER/FOSTER_dataset_CSV`, `--labels-dir` to `ground_truth/labels_reviewed`, and `--parameters-file` to the repository spreadsheet. Override the data directory if your recordings are directly under `FOSTER_dataset_CSV/`.
 
-Paths are relative to the manifest. Participants must not appear in multiple splits. The example split is for debugging only.
+The loss is weighted soft-label BCE, with `--positive-weight 5` by default. `--normalization window_standardization` standardizes each window/channel using its own samples and an SD floor of `1e-8`. The CLI default, `global_minmax`, fits per-channel extrema on training data only. Inference uses the checkpoint's saved normalization.
 
-### Run a pipeline check
+Example cardiac training command (replace the repository and checkpoint paths):
 
 ```bash
-uv run --group soter python soter_experiments/train_temporal_head.py \
-  --manifest soter_experiments/manifest.csv \
+uv run --group soter python -u soter_experiments/train_temporal_head.py \
   --soter-repo /path/to/SOTER \
-  --checkpoint /path/to/cached/checkpoint \
-  --task cardiac \
-  --epochs 2 \
-  --max-batches 5 \
-  --batch-size 2 \
-  --device cpu \
-  --out soter_experiments/runs/cardiac_debug
+  --checkpoint /path/to/downloaded/checkpoint \
+  --task cardiac --normalization window_standardization \
+  --seed 42 --epochs 8 --max-batches 300 --batch-size 2 \
+  --device mps --out soter_experiments/runs/cardiac_run
 ```
 
-Remove `--max-batches` to process all available windows. Keep downloaded checkpoints and generated run outputs out of Git.
+Use `--device cpu` for CPU execution. Omit `--max-batches` to process every eligible window per epoch.
+
+After selecting the best validation-loss head, the default cardiac postprocessing:
+
+1. Predicts validation intervals at offsets 30 s and 120 s (3 s each).
+2. Selects the sound threshold and S1-minus-S2 score-margin cutoff from those intervals.
+3. Freezes the settings and evaluates offset 240 s (3 s).
+4. Saves `decoder.json`, includes it in `best_head.pt` metadata, and writes decoded validation timestamps and event metrics.
+
+These later intervals are held out from postprocessing calibration, but remain validation data used in model development. They are not independent test performance. Calibration/evaluation intervals must be disjoint and fit inside the recordings; those constraints are checked before training. Customize them with `--postprocessing-calibration-starts`, `--postprocessing-evaluation-starts`, and `--postprocessing-segment-seconds`.
+
+`--postprocessing-mode auto` selects margin calibration for cardiac tasks and independent peak detection for respiration. Independent mode uses a fixed threshold of 0.5 (or `--postprocessing-threshold`) for each event; it does not fit thresholds or run post-training clip evaluation. Use prediction with `--evaluate` to assess respiratory timestamps. `--postprocessing-mode none` skips postprocessing. For cardiac margin mode, `--postprocessing-threshold` fixes the gate and `--postprocessing-margin-cutoff` supplies a manual margin; otherwise these settings are fitted on validation clips.
+
+Calibration adds an inference pass after training; `--max-batches` caps the head-training/validation loops, not those configured postprocessing intervals. `--postprocessing-batch-size 1` limits inference memory. CPU decoding uses one thread by default (`--postprocessing-cpu-threads`). Epoch durations and elapsed time are saved in `history.csv`; preprocessing progress is printed per subject. Shared files and test recordings are not modified or used for calibration.
+
+### Polarity correction
+
+The shared dataset multiplies signals from `SUBJECTS_TO_BE_INVERTED` by −1 before windowing. Each checkpoint saves this polarity policy as `flip_subjects`, which prediction and loss evaluation use to reproduce its inputs. Gaussian target generation and normalization are configured by the SOTER pipeline.
+
+Postprocessing consists of peak detection and score-based event assignment. Its saved settings use the `decoder` metadata key and `decoder.json` filename.
+
+### Predict labelled timestamps
+
+A newly trained run includes its postprocessing:
+
+```bash
+uv run --group soter python -u -m soter_experiments.predict_temporal_head \
+  --run soter_experiments/runs/cardiac_run \
+  --subjects 11 --start-seconds 240 --duration-seconds 3 \
+  --save-scores --evaluate
+```
+
+Omit start/duration limits to predict through all eligible recording time. Selection uses the run's saved manifest and defaults to validation; test evaluation requires explicit `--split test`. Predictions need no labels; `--evaluate` explicitly reads annotations from the manifest. CPU inference uses one thread internally.
+
+Windows use the saved normalization and real samples, including an additional full window covering the recording tail. Overlapping probabilities are Hann-weighted with a 0.05 weight floor. The two-stage postprocessing finds peaks in the maximum channel score, then assigns S1 when the channel-score difference reaches the saved margin; otherwise S2. Thresholds, separation, optional smoothing, and event order are configurable. Evaluation tolerance (`--tolerance-ms`, default 50 ms) only affects matching, never predictions or timestamp adjustment.
+
+Output defaults to `RUN/predictions/`:
+
+- `events.csv`: participant ID, original recording timestamp, assigned event, sound score, and class margin.
+- `pooled_metrics.csv` with `--evaluate`: event metrics computed from counts pooled across selected subjects.
+- `macro_subject_metrics.csv` with `--evaluate`: event precision/recall/F1 averaged across selected subjects.
+- `report.json`: exact checkpoint/postprocessing settings and selected intervals.
+- `subXXX_scores.npz` when requested: scores for later plots without rerunning SOTER.
+- `event_metrics.csv` with `--evaluate`: same-class, one-to-one event matching within tolerance.
+- `timing_errors.csv` with `--evaluate`: matched prediction/annotation times and signed errors in milliseconds.
+
+Prediction checks that saved postprocessing settings match the head weights, input settings, and event order. Keep the calibrated checkpoint and saved manifest together in the run directory.
+
+### Cache frozen SOTER features
+
+Add this flag to training, prediction, or full-loss evaluation to enable a reusable cache:
+
+```bash
+--feature-cache-dir soter_experiments/runs/feature_cache
+```
+
+Caching is opt-in. The first encounter with a window runs SOTER and atomically saves its float32 features; subsequent encounters read them from disk and run the current head. There is no mandatory full-dataset extraction before a pilot starts. Use the same cache folder across experiments. Training prints cumulative hit/miss counts each epoch and saves `feature_cache_stats.json`; prediction/evaluation include statistics in their reports. Prediction/evaluation require the flag explicitly, even if training used caching.
+
+Cache identity hashes pretrained weights, configuration, SOTER source code, and the PyTorch version. Individual keys hash the actual normalized window values and relative sample times. Changing normalization, polarity, windowing, signal values, or sampling changes the affected input keys. Labels, targets, head weights, postprocessing settings, and split membership are not cached, so these can change without discarding compatible features. Features remain meaningful only for the frozen backbone; cache use rejects a trainable or training-mode backbone. An `identity.json` describes each namespace. Cross-device floating-point results can differ slightly; a cache reuses the stored float32 output rather than promising bitwise equivalence to recomputing on a different backend.
+
+Each 512-sample window with 384 features occupies approximately **0.79 MB** (`512 × 384 × 4` bytes plus a small header). Allow disk space for the number of unique windows processed; the cache has no automatic eviction or compression. Signal preprocessing runs when a command starts. Cache files live under ignored `runs/` when using the example path. Capped shuffled training can encounter new windows each epoch; fixed validation windows can reuse features after their first pass.
+
+Cached embeddings have shape `[batch, samples, features]`; this is a feature cache, separate from `--save-scores`, which saves the current head's probabilities. Saving probabilities remains the lightest way to revisit plots/postprocessing settings for an already predicted interval.
+
+### Limit recording duration
+
+Training uses full recordings by default. Add `--recording-seconds 300` to use only complete windows within the first five minutes of each recording. Annotations beyond the limit are excluded from targets. Calibration and evaluation clips must fit inside the selected duration.
+
+The duration is saved with the checkpoint and used by full-loss evaluation and prediction. Shared component preprocessing runs on the full recording before window selection; source CSVs are not modified.
+
+### Full validation loss without retraining
+
+Evaluate the saved best head on every full validation window, using its saved polarity correction, normalization, Gaussian targets, and positive loss weight:
+
+```bash
+uv run --group soter python -u -m soter_experiments.evaluate_loss \
+  --run soter_experiments/runs/cardiac_run \
+  --device mps --batch-size 2
+```
+
+There is no batch cap or postprocessing in this evaluation. Overlapping windows contribute as they do in training loss. It reads only validation subjects and does not change the checkpoint. Progress includes per-subject window counts and estimated remaining time. Results are written to `RUN/full_validation_loss/per_subject.csv` and `report.json`; the latter includes the original subset loss for the same checkpoint. Full validation is a development assessment, not independent test performance.
+
+Use `--subjects 11 32` to evaluate selected validation subjects. Selected-subject passes use a separate output folder. Keep the checkpoint and its saved manifest to reproduce the evaluation.
+
+### Inspect saved results
+
+Set `RUN_DIR` and `PREDICTION_DIR` in `inspect.ipynb`, restart the kernel, and run its cells. The viewer reads saved losses, calibrated postprocessing settings, timestamps, and optional scores. It requires a run containing calibrated postprocessing and performs no fitting or model inference.
+
 
 ## MOMENT EXPERIMENTS
 
-This is a training pipeline for time-series foundation models, right now only MOMENT. It imports FCG component extraction from `src/preprocessing.py` and uses the designed datasets and data loaders. The latter are specific for each task and device as defined in `src/foster_config.py`, even if it could be overwritten in `moment_pipeline.py` within the `get_dataset_loaders` function.
+The MOMENT pipeline uses FCG component extraction from [preprocessing.py](src/preprocessing.py) and the shared FOSTER dataset and configuration. The `get_dataset_loaders` function sets model-specific windowing parameters and creates training, validation, and test loaders from the shared subject lists.
 
-`src/moment_experiments/moment_pipeline.py` trains a DETR head on frozen (or not) MOMENT patch features to predict event scores at each sample (if `upsample=True` when initialising the model) or patch (if `upsample=False`). Now it is hard-coded for the cardiac task, but it will be an argument to be passed when running it. For now it only implements a single step for the whole training dataset. Further extensions should include a validation set and multiple steps.
+[moment_pipeline.py](src/moment_experiments/moment_pipeline.py) trains a DETR head on MOMENT features, with sample-level features when `upsample=True` and patch-level features otherwise. The entry point configures the cardiac task and a frozen backbone, and runs training and validation loops. Model and task settings are configured in the entry point.
 
-`src/moment_experiments/detr_head.py` defines the functionality for the DETR head, including a backbone model (`MomentBackbone` for now). The DETR head is based on a thin transformer architecture (2 encoder/decoder layers and 3 queries) with a classification and a temporal head. The classification head is a single linear layer to classify the detected events, it can predict up to $\lfloor\frac{0.3}{\text{s in window}}\rfloor + 1$ for the cardiac task, which by default is 2. 0.3 is considered as an upper limit for heart rate (i.e. 200 bpm). The temporal head is a MLP with a final sigmoid layer that predicts the normalised sample of the event classified by the classification head as a ratio between 0 and 1, with 1 corresponding to the last sample in the window.
+`src/moment_experiments/detr_head.py` defines the functionality for the DETR head, including a backbone model (`MomentBackbone` for now). The DETR head is based on a thin transformer architecture (2 encoder/postprocessing layers and 3 queries) with a classification and a temporal head. The classification head is a single linear layer to classify the detected events, it can predict up to $\lfloor\frac{0.3}{\text{s in window}}\rfloor + 1$ for the cardiac task, which by default is 2. 0.3 is considered as an upper limit for heart rate (i.e. 200 bpm). The temporal head is a MLP with a final sigmoid layer that predicts the normalised sample of the event classified by the classification head as a ratio between 0 and 1, with 1 corresponding to the last sample in the window.
 
 `src/moment_experiments/moment_backbone.py` is now focused on MOMENT but it could easily be made generalisable to allow any foundation model. It may need adjustments in the forward method in that case. It allows to define whether the frozen model should be used or not and caches the embeddings in the first case, since it is not possible to obtain MOMENT embeddings on a CPU (even if using the frozen model only). It is also possible to define whether the returned embeddings are just at the patch level (8 samples in the case of MOMENT) or at sample level with the `upsample` parameter.
 

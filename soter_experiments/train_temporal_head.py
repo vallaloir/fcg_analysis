@@ -1,25 +1,32 @@
 """Frozen SOTER + temporal Conv1d head for reviewed FOSTER event timestamps.
-See README.md. Run --smoke-test without SOTER or FOSTER data.
+Uses the shared FOSTER train/validation/test IDs and dataset polarity policy.
 """
 from __future__ import annotations
 import argparse
-from fractions import Fraction
 import json
 from pathlib import Path
 import random
 import sys
+import time
 
 import numpy as np
 import pandas as pd
-from scipy.signal import resample_poly
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Subset
 
 # Support both direct script execution and importing as a module.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
-from src.preprocessing import extract_FCG_components
+from src.enums import Device, Phase, Task
+from src.foster_config import (
+    TRAIN_IDS, VAL_IDS, TEST_IDS, SUBJECTS_TO_BE_INVERTED,
+    FOSTERCardiacConfig, FOSTERRespiratoryConfig,
+)
+from src.foster_dataset import FOSTERDataset
+from src.preprocessing import make_windows_for
+from soter_experiments.model import TemporalHead, features, load_backbone
+from soter_experiments.input_processing import normalize_windows, correct_polarity
 
 TASKS = {
     'cardiac': dict(events=['S1', 'S2'], component='HS_PZT', fs=1000., sigma=.020),
@@ -27,60 +34,111 @@ TASKS = {
 }
 
 
-def read_record(row, args, sg_params):
-    """Extract FOSTER PZT components, then resample on the original time axis."""
+class GaussianTargetTransform:
+    """SOTER targets supplied through FOSTERDataset's target_transform hook.
+
+    The shared dataset owns signal preprocessing and windowing. This callback
+    keeps annotation positions precise and includes Gaussian tails across window
+    boundaries, independently of MOMENT's patch-quantized target representation.
+    """
+    def __init__(self, row, sigma, recording_seconds=None):
+        self.row, self.sigma = row, sigma
+        self.recording_seconds = recording_seconds
+
+    def __call__(self, subject, labels_dir, task, n_samples, fs,
+                 window_in_s, overlap, fm_patch_size, get_no_event_tensordict=None):
+        frame = pd.read_csv(self.row.signal_csv, usecols=['Time'], nrows=2)
+        raw_t = frame.Time.to_numpy(float)
+        if len(raw_t) != 2 or not np.isfinite(raw_t).all() or raw_t[1] <= raw_t[0]:
+            raise ValueError(f'{self.row.signal_csv}: invalid initial timestamps')
+        t0 = raw_t[0]
+        labels = pd.read_csv(self.row.label_csv)
+        if not {'time_s', 'event'} <= set(labels.columns):
+            raise ValueError(f'{self.row.label_csv}: expected time_s,event')
+        times = pd.to_numeric(labels.time_s, errors='raise').to_numpy(float)
+        if not np.isfinite(times).all():
+            raise ValueError('Nonfinite annotation timestamp')
+        # The last resampled sample can fall just short of the last annotation.
+        if ((times < t0) | (times >= t0 + n_samples / fs)).any():
+            raise ValueError('Labels outside signal time range: check seconds and time origin')
+        names = labels.event.astype(str).str.strip().to_numpy()
+        events = {e: np.sort(times[names == e] - t0) for e in task.value}
+        if self.recording_seconds is not None:
+            events = {e: ev[ev < self.recording_seconds] for e, ev in events.items()}
+        window = int(window_in_s * fs)
+        overlap_samples = int(overlap * window_in_s * fs)
+        step = window - overlap_samples
+        # Generate on the full resampled recording before slicing: nearby events
+        # outside a window still contribute their Gaussian tails inside it.
+        y = targets(np.arange(n_samples) / fs, events, self.sigma)
+        windowed_y = np.stack([
+            make_windows_for(y[:, k], window, overlap_samples)
+            for k in range(len(task.value))
+        ], axis=-1)
+        starts = np.arange(0, n_samples, step)
+        return dict(y=windowed_y, starts=starts, n_samples=n_samples, t0=t0,
+                    counts={e: len(ev) for e, ev in events.items()})
+
+
+def read_record(row, args):
+    """Adapt one shared dataset record to SOTER windows and Gaussian targets."""
     participant = str(row.participant_id)
     if not participant.startswith('sub') or not participant[3:].isdigit():
         raise ValueError(f'Expected FOSTER participant_id subXXX, got {participant!r}')
-    params = sg_params.loc[sg_params['#ID sub'] == int(participant[3:])]
-    if len(params) != 1:
-        raise ValueError(f'{participant}: expected exactly one row in {args.parameters_file}')
-    sg_order = int(params.iloc[0]['SG ord'])
-    sg_frame = float(params.iloc[0]['SG fram'])
-    frame = pd.read_csv(row.signal_csv, usecols=[args.time_col, 'PZT'])
-    t = frame[args.time_col].to_numpy(dtype=np.float64) * args.time_scale
-    x = frame['PZT'].to_numpy(dtype=np.float64)
-    if len(t) < 10 or not np.isfinite(t).all() or not np.isfinite(x).all():
-        raise ValueError(f'{row.signal_csv}: short/nonfinite recording; clean it first')
-    dt = np.diff(t)
-    if (dt <= 0).any():
-        raise ValueError(f'{row.signal_csv}: time must strictly increase')
-    raw_fs = 1 / np.median(dt)
-    if np.max(np.abs(dt - 1 / raw_fs)) > .05 / raw_fs:
-        raise ValueError('This starter expects regular sampling; handle gaps first')
-    if raw_fs <= 600:
-        raise ValueError('FOSTER preprocessing requires native sampling above 600 Hz (300 Hz notch)')
+    subject = int(participant[3:])
     if args.task == 'cardiac' and args.fs <= 400:
         raise ValueError('HS_PZT extends to 200 Hz; use --fs greater than 400 Hz')
-    # Same extraction and rounded native rate as preprocess_subject(), but only
-    # read/process PZT. Keep preprocessing.py unchanged and avoid a second bandpass.
-    components = extract_FCG_components(x, round(raw_fs), sg_order, sg_frame)
-    x = components[3 if args.task == 'cardiac' else 4][:, None]
-    if x.shape != (len(t), 1) or not np.isfinite(x).all():
-        raise ValueError(f'{participant}: invalid {TASKS[args.task]["component"]} output')
-    ratio = Fraction(args.fs / raw_fs).limit_denominator(100000)
-    actual_fs = raw_fs * ratio.numerator / ratio.denominator
-    if abs(actual_fs - args.fs) > 1e-5 * args.fs:
-        raise ValueError('Could not obtain requested resampling rate')
-    x = resample_poly(x, ratio.numerator, ratio.denominator, axis=0)
-    t_new = t[0] + np.arange(len(x)) / actual_fs
-    keep = t_new <= t[-1]
-    x, t_new = x[keep].astype(np.float32), t_new[keep]
-    labels = pd.read_csv(row.label_csv)
-    if not {'time_s', 'event'} <= set(labels.columns):
-        raise ValueError(f'{row.label_csv}: expected time_s,event')
-    labels['event'] = labels.event.astype(str).str.strip()
-    times = pd.to_numeric(labels.time_s, errors='raise').to_numpy(float)
-    if not np.isfinite(times).all():
-        raise ValueError('Nonfinite annotation timestamp')
-    if ((times < t[0]) | (times > t[-1])).any():
-        raise ValueError('Labels outside signal time range: check seconds and time origin')
-    unknown = set(labels.event) - {'S1', 'S2', 'inspiration', 'expiration'}
-    if unknown:
-        print(f'Ignoring other event types in {row.label_csv}: {sorted(unknown)}')
-    events = {e: np.sort(times[labels.event.to_numpy() == e]) for e in args.events}
-    return dict(id=participant, split=row.split, x=x, t=t_new, events=events,
-                sg_order=sg_order, sg_frame_seconds=sg_frame)
+    signal_path = Path(row.signal_csv)
+    if signal_path.name != f'sub{subject:03d}.csv':
+        raise ValueError('Shared FOSTERDataset requires signal filenames subXXX.csv')
+    config_type = FOSTERCardiacConfig if args.task == 'cardiac' else FOSTERRespiratoryConfig
+    config = config_type(
+        fm_patch_size=1,  # Unused by our Gaussian target transform.
+        parameters_file=args.parameters_file,
+        data_dir=str(signal_path.parent),
+        labels=str(Path(row.label_csv).parent),
+        device=Device.PZT,
+        resampling_frequency=int(args.fs),
+        window_in_s=args.window / args.fs,
+        stride=1 - args.stride / args.window,
+        target_transform=GaussianTargetTransform(row, args.sigma, getattr(args, 'recording_seconds', None)),
+    )
+    # Guard floating-point conversion to the shared duration/overlap convention.
+    window = int(config.window_in_s * config.resampling_frequency)
+    overlap = int(config.stride * config.window_in_s * config.resampling_frequency)
+    if window != args.window or window - overlap != args.stride:
+        raise ValueError('Window/stride cannot be represented exactly by shared windowing')
+    phase = {'train': Phase.Train, 'val': Phase.Validation, 'test': Phase.Test}[row.split]
+    dataset = FOSTERDataset(config, phase)
+    # Respect this manifest, including saved runs with an earlier subject split.
+    # New training manifests always come from the shared config.
+    dataset.ids = [subject]
+    dataset.len = 1
+    windows, annotations, loaded_subject = dataset[0]
+    if loaded_subject != subject:
+        raise ValueError(f'Expected subject {subject}, dataset returned {loaded_subject}')
+    if windows.shape != annotations['y'].shape[:2]:
+        raise ValueError(f'{participant}: signal/target window shape mismatch')
+    if not np.isfinite(windows).all():
+        raise ValueError(f'{participant}: nonfinite preprocessed signal')
+    # Shared windowing fills incomplete tails with the last sample. Exclude
+    # those windows so artificial samples never enter SOTER or the loss.
+    valid = annotations['starts'] + args.window <= annotations['n_samples']
+    recording_seconds = getattr(args, 'recording_seconds', None)
+    if recording_seconds is not None:
+        if not np.isfinite(recording_seconds) or recording_seconds <= 0:
+            raise ValueError('recording-seconds must be finite and positive')
+        valid &= annotations['starts'] + args.window <= int(recording_seconds * args.fs)
+    if not valid.any():
+        raise ValueError(f'{participant}: no full windows within recording limit; decrease window length')
+    # The shared dataset already applied today's polarity policy. Reconcile
+    # older checkpoints to their saved policy instead of flipping twice.
+    desired_flips = set(getattr(args, 'flip_subjects', SUBJECTS_TO_BE_INVERTED))
+    adjustment = desired_flips.symmetric_difference(SUBJECTS_TO_BE_INVERTED)
+    return dict(id=participant, split=row.split,
+                x=correct_polarity(windows[valid].astype(np.float32), subject, adjustment)[..., None],
+                y=annotations['y'][valid], starts=annotations['starts'][valid],
+                t0=annotations['t0'], counts=annotations['counts'], fs=args.fs)
 
 
 def targets(t, events, sigma):
@@ -88,81 +146,52 @@ def targets(t, events, sigma):
     Events outside a window still contribute tails near its boundaries.
     """
     y = np.zeros((len(t), len(events)), dtype=np.float32)
+    if not len(t):
+        return y
+    radius = 4 * sigma
+    # A tiny tolerance makes the cutoff stable after subtracting a nonzero
+    # recording time origin. Work only near each event, even on long recordings.
+    tolerance = 1e-9 * sigma
     for k, ev in enumerate(events.values()):
-        nearby = ev[(ev >= t[0] - 4*sigma) & (ev <= t[-1] + 4*sigma)]
+        nearby = ev[(ev >= t[0] - radius - tolerance)
+                    & (ev <= t[-1] + radius + tolerance)]
         for event_time in nearby:
-            z = (t - event_time) / sigma
+            start = np.searchsorted(t, event_time - radius - tolerance)
+            stop = np.searchsorted(t, event_time + radius + tolerance, side='right')
+            z = (t[start:stop] - event_time) / sigma
             g = np.exp(-.5 * z*z)
-            g[np.abs(z) > 4] = 0
-            y[:, k] = np.maximum(y[:, k], g)
+            g[np.abs(z) > 4 + 1e-9] = 0
+            y[start:stop, k] = np.maximum(y[start:stop, k], g)
     return y
 
 
 class Windows(Dataset):
-    def __init__(self, records, window, stride, sigma):
-        self.records, self.window, self.sigma = records, window, sigma
-        self.index = []
-        for r, record in enumerate(records):
-            starts = list(range(0, len(record['t']) - window + 1, stride))
-            # Add one full window to cover the recording tail, without padding.
-            if starts and starts[-1] != len(record['t']) - window:
-                starts.append(len(record['t']) - window)
-            self.index.extend((r, start) for start in starts)
+    """Expose cached subject windows as individual SOTER training examples."""
+    def __init__(self, records):
+        self.records = records
+        self.index = [(r, w) for r, rec in enumerate(records)
+                      for w in range(len(rec['x']))]
         if not self.index:
             raise ValueError('No full windows; decrease window length')
+        rec = records[0]
+        self.times = torch.arange(rec['x'].shape[1], dtype=torch.float32) / rec['fs']
 
     def __len__(self):
         return len(self.index)
 
     def __getitem__(self, i):
-        r, start = self.index[i]
+        r, w = self.index[i]
         rec = self.records[r]
-        sl = slice(start, start+self.window)
-        t = rec['t'][sl]
-        return (torch.from_numpy(rec['x'][sl].copy()),
-                torch.tensor(t, dtype=torch.float32),
-                torch.from_numpy(targets(t, rec['events'], self.sigma)))
+        x = rec['x'][w]
+        # Relative regularly spaced times suffice for the SOTER backbone.
+        return (torch.from_numpy(x.copy()), self.times,
+                torch.from_numpy(rec['y'][w].copy()))
 
-
-class TemporalHead(nn.Module):
-    """[B,T,C*H] -> independent event logits [B,T,K]. No temporal pooling."""
-    def __init__(self, feature_dim, n_events, width=64):
-        super().__init__()
-        self.norm = nn.LayerNorm(feature_dim)
-        self.net = nn.Sequential(
-            nn.Conv1d(feature_dim, width, 1), nn.GELU(),
-            nn.Conv1d(width, width, 7, padding=3), nn.GELU(),
-            nn.Dropout(.1), nn.Conv1d(width, n_events, 1),
-        )
-
-    def forward(self, features):
-        return self.net(self.norm(features).transpose(1, 2)).transpose(1, 2)
-
-
-def load_backbone(args, device):
-    # This follows the official repository loader, not a guessed AutoModel API.
-    sys.path.insert(0, str(Path(args.soter_repo).resolve()))
-    from safetensors.torch import load_file
-    from soter.models.modeling_soter import SoterConfig, SoterForPrediction
-    config = SoterConfig.from_pretrained(args.checkpoint)
-    model = SoterForPrediction(config)
-    model.load_state_dict(load_file(str(Path(args.checkpoint) / 'model.safetensors')), strict=True)
-    backbone = model.model.to(device)
-    backbone.requires_grad_(False)
-    backbone.eval()
-    return backbone
-
-
-def features(backbone, x, t):
-    # .model returns [batch, time, input_channel, hidden]. Prediction .logits
-    # are future signal values, so they are not used for event detection.
-    with torch.no_grad():
-        h = backbone(input_ids=x, time_values=t,
-                     attention_mask=torch.ones_like(t, dtype=torch.long),
-                     use_cache=False, return_dict=True).last_hidden_state
-    if h.ndim != 4 or h.shape[:3] != x.shape:
-        raise ValueError(f'Unexpected SOTER feature shape {tuple(h.shape)}; input {tuple(x.shape)}')
-    return h.flatten(start_dim=2).detach()  # concatenate channels, preserve time
+    def window_info(self, i):
+        r, w = self.index[i]
+        rec = self.records[r]
+        return dict(participant_id=rec['id'], start_sample=int(rec['starts'][w]),
+                    start_time_s=float(rec['t0'] + rec['starts'][w] / rec['fs']))
 
 
 def heatmap_loss(logits, y, positive_weight=5.):
@@ -194,46 +223,82 @@ def run_epoch(backbone, head, loader, device, optimizer=None, max_batches=0, pos
     return total/count
 
 
+def make_manifest(args):
+    """Use the shared subject lists without local split or exclusion overrides."""
+    groups = dict(train=list(TRAIN_IDS), val=list(VAL_IDS), test=list(TEST_IDS))
+    all_ids = [subject for ids in groups.values() for subject in ids]
+    if len(all_ids) != len(set(all_ids)):
+        raise ValueError('Shared subject lists must be unique and disjoint')
+    if not groups['train'] or not groups['val']:
+        raise ValueError('Shared config must contain training and validation subjects')
+    data_dir, labels_dir = Path(args.data_dir).resolve(), Path(args.labels_dir).resolve()
+    rows = []
+    for split, ids in groups.items():
+        for subject in ids:
+            filename = f'sub{subject:03d}.csv'
+            rows.append(dict(participant_id=f'sub{subject:03d}',
+                             signal_csv=str(data_dir / filename),
+                             label_csv=str(labels_dir / filename), split=split))
+    manifest = pd.DataFrame(rows, columns=['participant_id', 'signal_csv', 'label_csv', 'split'])
+    return manifest
+
+
 def main(args):
+    began = time.perf_counter()
+    if args.recording_seconds is not None and (not np.isfinite(args.recording_seconds) or args.recording_seconds <= 0):
+        raise ValueError('recording-seconds must be finite and positive')
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = torch.device(args.device)
-    manifest_path = Path(args.manifest).resolve()
-    manifest = pd.read_csv(manifest_path, dtype={'participant_id': str})
-    required = {'participant_id', 'signal_csv', 'label_csv', 'split'}
-    if not required <= set(manifest.columns) or manifest[list(required)].isna().any().any():
-        raise ValueError(f'Manifest requires nonempty {sorted(required)}')
-    if not set(manifest.split) <= {'train', 'val', 'test'}:
-        raise ValueError('split must be train, val, or test')
-    if manifest.groupby('participant_id').split.nunique().max() != 1:
-        raise ValueError('Participant leakage across splits')
-    if not {'train', 'val'} <= set(manifest.split):
-        raise ValueError('Provide at least one training and one validation participant')
-    for col in ['signal_csv', 'label_csv']:
-        manifest[col] = manifest[col].map(lambda p: str((manifest_path.parent / p).resolve()))
-        if manifest[col].duplicated().any():
-            raise ValueError(f'Duplicate {col} in manifest')
-    # No test recording is loaded or used for normalization/checkpoint selection.
+    if args.postprocessing_mode == 'auto':
+        args.postprocessing_mode = 'sound_then_margin' if args.task == 'cardiac' else 'independent'
+    validate_postprocessing_plan(args, [])
+    manifest = make_manifest(args)
+    # Save the current shared policy so later inference reproduces these inputs.
+    args.flip_subjects = list(SUBJECTS_TO_BE_INVERTED)
+    for split in ['train', 'val', 'test']:
+        print(f"{split} subjects: {manifest.loc[manifest.split == split, 'participant_id'].tolist()}")
+    # Test recordings are never loaded or used for normalization/model selection.
     args.parameters_file = str(Path(args.parameters_file).resolve())
-    sg_params = pd.read_excel(args.parameters_file)
-    records = [read_record(row, args, sg_params) for row in manifest.itertuples() if row.split != 'test']
-    training = [r for r in records if r['split'] == 'train']
-    lo = np.min(np.stack([r['x'].min(axis=0) for r in training]), axis=0)
-    hi = np.max(np.stack([r['x'].max(axis=0) for r in training]), axis=0)
-    scale = np.maximum(hi-lo, 1e-8)
+    records = []
+    selected = manifest.loc[manifest.split != 'test']
+    for i, row in enumerate(selected.itertuples(), 1):
+        started = time.perf_counter()
+        records.append(read_record(row, args))
+        print(f'Prepared {row.participant_id} ({i}/{len(selected)}) in {time.perf_counter()-started:.1f}s', flush=True)
+    validate_postprocessing_plan(args, records)
+    normalization = dict(normalization=args.normalization, normalization_epsilon=1e-8,
+                         minimum=None, scale=None)
+    if args.normalization == 'global_minmax':
+        training = [r for r in records if r['split'] == 'train']
+        lo = np.min(np.stack([r['x'].min(axis=(0, 1)) for r in training]), axis=0)
+        hi = np.max(np.stack([r['x'].max(axis=(0, 1)) for r in training]), axis=0)
+        normalization.update(minimum=lo.tolist(), scale=np.maximum(hi-lo, 1e-8).tolist())
     for r in records:
-        r['x'] = ((r['x']-lo)/scale).astype(np.float32)
-    # No clipping: held-out values may legitimately exceed the training range.
+        r['x'] = normalize_windows(r['x'], normalization)
+    print(f'Input normalization: {args.normalization}')
     for split in ['train', 'val']:
-        counts = {e: sum(len(r['events'][e]) for r in records if r['split'] == split) for e in args.events}
+        counts = {e: sum(r['counts'][e] for r in records if r['split'] == split) for e in args.events}
         print(f'{split} annotation counts: {counts}')
         if any(n == 0 for n in counts.values()):
             raise ValueError(f'{split}: a selected event type has no labels')
-    ds = {s: Windows([r for r in records if r['split']==s], args.window, args.stride, args.sigma)
+    ds = {s: Windows([r for r in records if r['split']==s])
           for s in ['train', 'val']}
-    loaders = {s: DataLoader(d, batch_size=args.batch_size, shuffle=(s=='train'), num_workers=0)
-               for s, d in ds.items()}
+    validation = ds['val']
+    if args.max_batches and len(validation) > args.max_batches * args.batch_size:
+        # Fixed coverage across the validation recordings, rather than a prefix
+        # of the first participant. Reuse the same subset at every epoch.
+        indices = np.linspace(0, len(validation)-1,
+                              args.max_batches * args.batch_size, dtype=int).tolist()
+        validation = Subset(validation, indices)
+    loaders = {
+        'train': DataLoader(ds['train'], batch_size=args.batch_size, shuffle=True, num_workers=0),
+        'val': DataLoader(validation, batch_size=args.batch_size, shuffle=False, num_workers=0),
+    }
+    for split, loader in loaders.items():
+        batches = min(len(loader), args.max_batches) if args.max_batches else len(loader)
+        print(f'{split}: {len(ds[split])} available windows, {batches} batches per epoch')
     backbone = load_backbone(args, device)
     x, t, _ = next(iter(loaders['train']))
     h = features(backbone, x.to(device), t.to(device))
@@ -242,11 +307,12 @@ def main(args):
     optimizer = torch.optim.AdamW(head.parameters(), lr=args.lr, weight_decay=.01)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    metadata = dict(vars(args), minimum=lo.tolist(), scale=scale.tolist(), feature_dim=h.shape[-1],
-                    preprocessing=dict(source='preprocessing.extract_FCG_components',
+    metadata = dict(vars(args), **normalization, time_col='Time', time_scale=1., feature_dim=h.shape[-1],
+                    preprocessing=dict(source='src.foster_dataset.FOSTERDataset',
+                                       target_transform='GaussianTargetTransform',
+                                       incomplete_windows='excluded',
                                        component=TASKS[args.task]['component'],
-                                       subject_parameters={r['id']: dict(order=r['sg_order'],
-                                           frame_seconds=r['sg_frame_seconds']) for r in records}),
+                                       parameters_file=args.parameters_file),
                     participants={s: manifest.loc[manifest.split==s, 'participant_id'].tolist()
                                   for s in ['train','val','test']})
     (out/'config.json').write_text(json.dumps(metadata, indent=2))
@@ -254,12 +320,22 @@ def main(args):
     best = float('inf')
     history = []
     for epoch in range(1, args.epochs+1):
+        started = time.perf_counter()
         train = run_epoch(backbone, head, loaders['train'], device, optimizer,
                           args.max_batches, args.positive_weight)
+        train_seconds = time.perf_counter()-started
+        started = time.perf_counter()
         val = run_epoch(backbone, head, loaders['val'], device, None,
                         args.max_batches, args.positive_weight)
-        history.append(dict(epoch=epoch, train_loss=train, val_loss=val))
-        print(f'epoch {epoch}: train={train:.5f}, val={val:.5f}')
+        val_seconds = time.perf_counter()-started
+        cache = getattr(backbone, 'feature_cache', None)
+        if cache is not None:
+            print(f'  cache hits={cache.hits}, misses={cache.misses}', flush=True)
+            (out/'feature_cache_stats.json').write_text(json.dumps(cache.stats(), indent=2))
+        history.append(dict(epoch=epoch, train_loss=train, val_loss=val,
+                            train_seconds=train_seconds, val_seconds=val_seconds,
+                            elapsed_seconds=time.perf_counter()-began))
+        print(f'epoch {epoch}: train={train:.5f}, val={val:.5f}; {train_seconds+val_seconds:.1f}s', flush=True)
         if val < best:
             best = val
             torch.save({'head_state_dict': head.state_dict(), 'metadata': metadata,
@@ -267,80 +343,98 @@ def main(args):
         pd.DataFrame(history).to_csv(out/'history.csv', index=False)
     state = torch.load(out/'best_head.pt', map_location=device, weights_only=True)
     head.load_state_dict(state['head_state_dict'])
+    save_preview(backbone, head, loaders['val'], ds['val'], device, args, out)
+    from soter_experiments.calibration import finalize_training
+    finalize_training(out, args, metadata, records, manifest, backbone, head)
+    cache = getattr(backbone, 'feature_cache', None)
+    if cache is not None:
+        (out/'feature_cache_stats.json').write_text(json.dumps(cache.stats(), indent=2))
+    print(f'Saved run to {out}; total elapsed {time.perf_counter()-began:.1f}s', flush=True)
+
+
+def validate_postprocessing_plan(args, records):
+    if args.postprocessing_mode == 'none':
+        return
+    if (args.postprocessing_batch_size < 1 or args.postprocessing_cpu_threads < 1 or not np.isfinite(args.postprocessing_tolerance_ms)
+            or args.postprocessing_tolerance_ms < 0 or not np.isfinite(args.postprocessing_separation_ms)
+            or args.postprocessing_separation_ms < 0):
+        raise ValueError('Invalid postprocessing batch size, tolerance, or separation')
+    if args.postprocessing_threshold is not None and not 0 <= args.postprocessing_threshold <= 1:
+        raise ValueError('Postprocessing threshold must be in [0, 1]')
+    if args.postprocessing_margin_cutoff is not None and not -1 <= args.postprocessing_margin_cutoff <= 1:
+        raise ValueError('Postprocessing margin must be in [-1, 1]')
+    if args.postprocessing_mode == 'independent' and args.postprocessing_margin_cutoff is not None:
+        raise ValueError('A margin cutoff requires sound_then_margin postprocessing')
+    if args.postprocessing_mode != 'sound_then_margin':
+        return
+    starts = args.postprocessing_calibration_starts+args.postprocessing_evaluation_starts
+    duration = args.postprocessing_segment_seconds
+    if not args.postprocessing_calibration_starts or duration <= 0 or not np.isfinite(duration):
+        raise ValueError('Postprocessing calibration needs intervals with positive finite duration')
+    if any(s < 0 or not np.isfinite(s) for s in starts):
+        raise ValueError('Postprocessing interval offsets must be finite and nonnegative')
+    limit = getattr(args, 'recording_seconds', None)
+    if limit is not None and max(starts)+duration > limit:
+        raise ValueError('Postprocessing intervals must stay within recording-seconds')
+    ordered = sorted(starts)
+    if any(a+duration > b for a, b in zip(ordered, ordered[1:])):
+        raise ValueError('Postprocessing calibration/evaluation intervals must not overlap')
+    for record in records:
+        if record['split'] == 'val' and max(starts)+duration > (record['starts'][-1]+record['x'].shape[1])/record['fs']:
+            raise ValueError(f'{record["id"]}: postprocessing intervals exceed the recording; adjust starts or use --postprocessing-mode none')
+
+
+def save_preview(backbone, head, loader, dataset, device, args, out):
+    """Save one validation window from the best checkpoint for inspection."""
     head.eval()
-    x, t, y = next(iter(loaders['val']))
+    x, t, y = next(iter(loader))
     with torch.no_grad():
         p = head(features(backbone, x.to(device), t.to(device))).sigmoid().cpu().numpy()
-    preview = {'time_s': t[0].numpy()}
+    selected = loader.dataset
+    index = selected.indices[0] if isinstance(selected, Subset) else 0
+    info = dataset.window_info(index)
+    preview = {'time_s': info['start_time_s'] + np.arange(args.window) / args.fs}
     for k, event in enumerate(args.events):
         preview[f'target_{event}'] = y[0,:,k].numpy()
         preview[f'prob_{event}'] = p[0,:,k]
     pd.DataFrame(preview).to_csv(out/'val_window_preview.csv', index=False)
-    (out/'val_window_info.json').write_text(json.dumps({'participant_id': ds['val'].records[0]['id']}))
-    print(f'Saved best head and one validation-window probability preview to {out}')
-
-
-def smoke_test():
-    """Synthetic verification only: alignment, shapes, frozen encoder, learning."""
-    from types import SimpleNamespace
-    class FakeBackbone(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.proj = nn.Linear(1, 8)
-        def forward(self, input_ids, **kwargs):
-            return SimpleNamespace(last_hidden_state=self.proj(input_ids.unsqueeze(-1)))
-    torch.manual_seed(0)
-    torch.set_num_threads(1)
-    t = np.arange(512)/1000
-    events = {'S1': np.array([.100]), 'S2': np.array([.300])}
-    y = targets(t, events, .020)
-    assert y[100,0] == 1 and y[300,1] == 1
-    assert targets(t[100:200], events, .020)[0,0] == 1
-    rec = dict(id='synthetic', split='train', t=t, x=y[:, :1].copy(), events=events)
-    ds = Windows([rec], 256, 128, .020)
-    assert len(ds) == 3
-    backbone = FakeBackbone().requires_grad_(False).eval()
-    x = torch.tensor(y).unsqueeze(0)
-    times = torch.tensor(t, dtype=torch.float32).unsqueeze(0)
-    target = torch.tensor(y).unsqueeze(0)
-    head = TemporalHead(16, 2, width=16)
-    optim = torch.optim.Adam(head.parameters(), lr=.01)
-    h = features(backbone, x, times)
-    assert h.shape == (1,512,16)
-    head.eval()
-    initial = heatmap_loss(head(h), target).item()
-    for _ in range(60):
-        optim.zero_grad()
-        loss = heatmap_loss(head(h), target)
-        loss.backward()
-        optim.step()
-    final = heatmap_loss(head(h), target).item()
-    assert final < initial * .7, (initial, final)
-    assert all(p.grad is None for p in backbone.parameters())
-    assert torch.isfinite(head(h)).all()
-    print(f'PASS synthetic alignment / windowing / feature shape / frozen backbone / learning: {initial:.4f} -> {final:.4f}')
+    (out/'val_window_info.json').write_text(json.dumps(info))
 
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--smoke-test', action='store_true')
-    p.add_argument('--manifest')
+    p.add_argument('--data-dir', default=str(PROJECT_ROOT / 'FOSTER/FOSTER_dataset_CSV'))
+    p.add_argument('--labels-dir', default=str(PROJECT_ROOT / 'ground_truth/labels_reviewed'))
+    p.add_argument('--feature-cache-dir', help='Opt-in disk cache for frozen SOTER features; shared across runs')
     p.add_argument('--soter-repo')
     p.add_argument('--checkpoint', help='Local directory containing config.json and model.safetensors')
     p.add_argument('--task', choices=TASKS, default='cardiac')
     p.add_argument('--parameters-file', default=str(PROJECT_ROOT / 'Info_SG_foster.xlsx'),
                    help='FOSTER subject-specific Savitzky-Golay parameters')
-    p.add_argument('--time-col', default='Time')
-    p.add_argument('--time-scale', type=float, default=1., help='Multiply raw Time to get seconds; labels already use seconds')
     for key in ['fs', 'sigma']:
         p.add_argument('--'+key, type=float)
+    p.add_argument('--recording-seconds', type=float,
+                   help='Use only full windows within this many seconds from each recording start; saved for inference')
     p.add_argument('--window', type=int, default=512)
-    p.add_argument('--stride', type=int, default=256)
+    p.add_argument('--stride', type=int, default=256, help='Step between window starts, in samples')
+    p.add_argument('--normalization', choices=['global_minmax', 'window_standardization'],
+                   default='global_minmax', help='Input scaling; saved with the checkpoint')
     p.add_argument('--batch-size', type=int, default=2)
     p.add_argument('--width', type=int, default=64)
     p.add_argument('--epochs', type=int, default=3)
     p.add_argument('--max-batches', type=int, default=0, help='Limit each epoch/split for pipeline checks; 0 = all')
     p.add_argument('--positive-weight', type=float, default=5.)
+    p.add_argument('--postprocessing-mode', choices=['auto', 'sound_then_margin', 'independent', 'none'], default='auto',
+                   help='auto: calibrate cardiac gate/margin; independent thresholds for respiration')
+    p.add_argument('--postprocessing-calibration-starts', type=float, nargs='+', default=[30., 120.])
+    p.add_argument('--postprocessing-evaluation-starts', type=float, nargs='*', default=[240.])
+    p.add_argument('--postprocessing-segment-seconds', type=float, default=3.)
+    p.add_argument('--postprocessing-batch-size', type=int, default=1)
+    p.add_argument('--postprocessing-cpu-threads', type=int, default=1)
+    p.add_argument('--postprocessing-threshold', type=float, help='Fix the gate/independent threshold instead of searching it')
+    p.add_argument('--postprocessing-margin-cutoff', type=float, help='Explicit manual margin; otherwise recalibrate for this head')
+    p.add_argument('--postprocessing-separation-ms', type=float, default=150.)
+    p.add_argument('--postprocessing-tolerance-ms', type=float, default=50., help='Calibration/evaluation matching tolerance only')
     p.add_argument('--lr', type=float, default=1e-3)
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
@@ -351,18 +445,17 @@ def parser():
 if __name__ == '__main__':
     p = parser()
     a = p.parse_args()
-    if a.smoke_test:
-        smoke_test()
-    else:
-        if not all([a.manifest, a.soter_repo, a.checkpoint]):
-            p.error('--manifest, --soter-repo, and --checkpoint are required')
-        defaults = TASKS[a.task]
-        a.events = defaults['events']
-        for name in ['fs', 'sigma']:
-            if getattr(a, name) is None:
-                setattr(a, name, defaults[name])
-        if not 1 <= a.stride <= a.window <= 512:
-            p.error('Starter requires 1 <= stride <= window <= 512')
-        if min(a.epochs, a.batch_size, a.sigma, a.fs, a.width, a.lr, a.positive_weight) <= 0 or a.max_batches < 0:
-            p.error('Training parameters must be positive; max-batches must be nonnegative')
-        main(a)
+    if not all([a.soter_repo, a.checkpoint]):
+        p.error('--soter-repo and --checkpoint are required')
+    defaults = TASKS[a.task]
+    a.events = defaults['events']
+    for name in ['fs', 'sigma']:
+        if getattr(a, name) is None:
+            setattr(a, name, defaults[name])
+    if not np.isfinite(a.fs) or a.fs != int(a.fs):
+        p.error('Shared FOSTERDataset requires an integer sampling rate')
+    if not 1 <= a.stride <= a.window <= 512:
+        p.error('Starter requires 1 <= stride <= window <= 512')
+    if min(a.epochs, a.batch_size, a.sigma, a.fs, a.width, a.lr, a.positive_weight) <= 0 or a.max_batches < 0:
+        p.error('Training parameters must be positive; max-batches must be nonnegative')
+    main(a)
