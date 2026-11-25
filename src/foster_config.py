@@ -65,7 +65,7 @@ class FOSTERConfig:
     ) = preprocess_labels
     device: Device = Device.PZT
     window_in_s: float = 0.512
-    stride: float = 0.5  # Expected to be [0, 1)
+    overlap: float = 0.5  # Expected to be [0, 1)
     resampling_frequency: int = 1000  # Hz
 
 

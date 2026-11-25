@@ -100,12 +100,12 @@ def read_record(row, args):
         device=Device.PZT,
         resampling_frequency=int(args.fs),
         window_in_s=args.window / args.fs,
-        stride=1 - args.stride / args.window,
+        overlap=1 - args.stride / args.window,
         target_transform=GaussianTargetTransform(row, args.sigma, getattr(args, 'recording_seconds', None)),
     )
     # Guard floating-point conversion to the shared duration/overlap convention.
     window = int(config.window_in_s * config.resampling_frequency)
-    overlap = int(config.stride * config.window_in_s * config.resampling_frequency)
+    overlap = int(config.overlap * config.window_in_s * config.resampling_frequency)
     if window != args.window or window - overlap != args.stride:
         raise ValueError('Window/stride cannot be represented exactly by shared windowing')
     phase = {'train': Phase.Train, 'val': Phase.Validation, 'test': Phase.Test}[row.split]

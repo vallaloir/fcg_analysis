@@ -50,7 +50,7 @@ class FOSTERDataset(Dataset):
         self.make_windows = config.make_windows
         self.target_transform = config.target_transform
         self.window_in_s = config.window_in_s
-        self.stride = config.stride
+        self.overlap = config.overlap
         self.s_freq = config.resampling_frequency
         self.task = config.task
         self.fm_patch_size = config.fm_patch_size
@@ -77,7 +77,7 @@ class FOSTERDataset(Dataset):
                 windowed_data = self.make_windows(
                     preprocessed_data,
                     int(self.window_in_s * self.s_freq),
-                    int(self.stride * self.window_in_s * self.s_freq),
+                    int(self.overlap * self.window_in_s * self.s_freq),
                 )
 
         targets = None
@@ -89,7 +89,7 @@ class FOSTERDataset(Dataset):
                 preprocessed_data.shape[0],
                 self.s_freq,
                 self.window_in_s,
-                self.stride,
+                self.overlap,
                 self.fm_patch_size,
                 self.generate_no_event_window,
             )

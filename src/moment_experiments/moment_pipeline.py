@@ -92,10 +92,10 @@ def get_dataset_loaders(
         Data loader to load the testing data
     """
     args = (
-        FOSTERCardiacConfig(fm_patch_size=fm_patch_size, window_in_s=10, stride=0.1)
+        FOSTERCardiacConfig(fm_patch_size=fm_patch_size, window_in_s=10, overlap=0.1)
         if task == Task.Cardiac
         else FOSTERRespiratoryConfig(
-            fm_patch_size=fm_patch_size, window_in_s=10, stride=0.1
+            fm_patch_size=fm_patch_size, window_in_s=10, overlap=0.1
         )
     )
 

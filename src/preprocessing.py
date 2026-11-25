@@ -70,7 +70,7 @@ def preprocess_subject(
 
 
 def make_windows_for(
-    data: np.array, window_in_samples: int, stride_in_samples: int
+    data: np.array, window_in_samples: int, overlap_in_samples: int
 ) -> np.array:
     """Generates the necessary windows with the specified overlap from the
     provided data.
@@ -81,7 +81,7 @@ def make_windows_for(
         Single type of data in a 1-D
     window_in_samples : int
         Number of samples in a window
-    stride_in_samples : int
+    overlap_in_samples : int
         Number of samples overlapping between windows
 
     RETURN
@@ -89,7 +89,7 @@ def make_windows_for(
     Array of chronological windows with the required overlap
     """
     first_idx_of_window = np.arange(
-        0, len(data), window_in_samples - stride_in_samples
+        0, len(data), window_in_samples - overlap_in_samples
     )[:, None]
     n_windows = first_idx_of_window.shape[0]
     window_idxs = np.minimum(
@@ -108,7 +108,7 @@ def preprocess_labels(
     n_samples: int,
     s_freq: int,
     window_in_s: float,
-    stride: float,
+    overlap: float,
     fm_patch_size: int,
     get_no_event_tensordict: Callable[[], TensorDict],
 ) -> list[TensorDict]:
@@ -132,7 +132,7 @@ def preprocess_labels(
         Sampling frequency in Hz
     window_in_s: float
         Number of seconds in a window
-    stride: float
+    overlap: float
         Percentage of the window that should overlap with next
     fm_patch_size: int
         Patch size of the foundation model in samples
@@ -150,7 +150,7 @@ def preprocess_labels(
     all_label_data = pd.read_csv(f"{labels_dir}/sub{subject:03}.csv")
     window_size = window_in_s * s_freq
     first_idx_of_window = np.arange(
-        0, n_samples, int(window_size - stride * window_size)
+        0, n_samples, int(window_size - overlap * window_size)
     )[None, :]
     label_data = all_label_data.loc[np.isin(all_label_data.event, task.value), :]
     event_sample_idxs = np.array(label_data.time_s * s_freq)[:, None]
