@@ -157,11 +157,11 @@ def detr_loss(
     # Apply the Hungarian algorithm to find which event
     # corresponds to which output within each window
     indices = hungarian_match(outputs, targets)
-    is_not_no_event = targets["labels"] == no_event_label
 
     # Obtain the matched classes and times,
     # concatenating along batch and window dimensions for the latter
     class_targets = gather(targets["labels"].to(device), -1, indices)
+    is_not_no_event = class_targets != no_event_label
     true_times = (
         gather(targets["times"], -1, indices)[is_not_no_event].to(device).flatten()
     )
