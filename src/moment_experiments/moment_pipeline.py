@@ -239,7 +239,16 @@ def main():
         if val_losses[step] < best_val_loss:
             best_val_loss = val_losses[step]
             model_path = f"{models_dir}model_{timestamp}_{step}.pt"
-            save(model.state_dict(), model_path)
+            save(
+                {
+                    "backbone": "moment",
+                    "head": head_type,
+                    "upsample": upsample,
+                    "max_events_in_window": no_event_window_labels.shape[0],
+                    "weights": model.state_dict(),
+                },
+                model_path,
+            )
 
     pd.DataFrame({"train_loss": train_losses, "val_loss": val_losses}).to_csv(
         f"{models_dir}loss_detr_{timestamp}.csv", index=False
