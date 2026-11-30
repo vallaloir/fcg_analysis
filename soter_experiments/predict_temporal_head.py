@@ -24,9 +24,10 @@ from soter_experiments.input_processing import correct_polarity
 from soter_experiments.inference import score_windows
 
 
-def load_postprocessing(state, run):
-    """Load the checkpoint's frozen settings; never fit or override at prediction."""
-    policy = state['metadata'].get('decoder')
+def load_postprocessing(state, run, config_path=None):
+    """Load a frozen checkpoint-bound policy; never fit at prediction."""
+    policy = (json.loads(Path(config_path).read_text()) if config_path is not None
+              else state['metadata'].get('decoder'))
     if policy is None and (Path(run)/'decoder.json').exists():
         policy = json.loads((Path(run)/'decoder.json').read_text())
     if policy is None:
@@ -71,6 +72,7 @@ def prepare_signal(path, metadata):
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--run', required=True, help='Run containing the saved head, manifest, and postprocessing')
+    p.add_argument('--postprocessing-config', help='Separately calibrated, checkpoint-bound policy JSON')
     selection = p.add_argument_group('Data selection')
     selection.add_argument('--split', choices=['val', 'test', 'train'], default='val')
     selection.add_argument('--subjects', type=int, nargs='+', help='Optional subject IDs from the selected saved split')
@@ -93,7 +95,7 @@ def main(args):
     run = Path(args.run).resolve()
     state = torch.load(run/'best_head.pt', map_location='cpu', weights_only=True)
     metadata = state['metadata']
-    policy = load_postprocessing(state, run)
+    policy = load_postprocessing(state, run, getattr(args, 'postprocessing_config', None))
     if (not np.isfinite(args.start_seconds) or args.start_seconds < 0 or
             (args.duration_seconds is not None and
              (not np.isfinite(args.duration_seconds) or args.duration_seconds <= 0))):
@@ -168,6 +170,7 @@ def main(args):
         (out/'macro_subject_metrics.csv').unlink(missing_ok=True)
         (out/'timing_errors.csv').unlink(missing_ok=True)
     (out/'report.json').write_text(json.dumps(dict(run=str(run), checkpoint_epoch=state['epoch'], decoder=policy,
+        postprocessing_config=str(Path(args.postprocessing_config).resolve()) if getattr(args, 'postprocessing_config', None) else None,
         recordings=reports, evaluated=args.evaluate, tolerance_ms=args.tolerance_ms if args.evaluate else None,
         include_mae=bool(args.evaluate and getattr(args, 'include_mae', False)),
         feature_cache=getattr(backbone, 'feature_cache', None).stats() if getattr(backbone, 'feature_cache', None) is not None else None), indent=2))
