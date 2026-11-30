@@ -84,6 +84,7 @@ def parser():
     output.add_argument('--save-scores', action='store_true')
     output.add_argument('--evaluate', action='store_true', help='Read annotations for event evaluation')
     output.add_argument('--tolerance-ms', type=float, default=50.)
+    output.add_argument('--include-mae', action='store_true', help='With --evaluate, add timing MAE for matched events')
     output.add_argument('--out', help='Default: RUN/predictions')
     return p
 
@@ -142,7 +143,8 @@ def main(args):
                 task=Task.Cardiac if metadata['task'] == 'cardiac' else Task.Respiratory,
                 phase={'train': Phase.Train, 'val': Phase.Validation, 'test': Phase.Test}[args.split],
                 subjects=(int(row.participant_id.removeprefix('sub')),),
-                tolerance_ms=args.tolerance_ms, intervals=((begin, end),))
+                tolerance_ms=args.tolerance_ms, intervals=((begin, end),),
+                include_mae=getattr(args, 'include_mae', False))
             labels = labels.loc[labels.event.isin(evaluation.events)]
             result = evaluate_recording(predicted, labels, evaluation)
             all_metrics.append(result['per_subject'])
@@ -152,12 +154,13 @@ def main(args):
                             scores_file=str(score_file.resolve()) if score_file is not None else None))
     pd.concat(all_events, ignore_index=True).to_csv(out/'events.csv', index=False)
     if all_metrics:
-        summary = evaluation_summary(pd.concat(all_metrics, ignore_index=True))
+        nonempty_errors = [table for table in all_errors if not table.empty]
+        errors = pd.concat(nonempty_errors, ignore_index=True) if nonempty_errors else all_errors[0]
+        summary = evaluation_summary(pd.concat(all_metrics, ignore_index=True),
+                                     errors if getattr(args, 'include_mae', False) else None)
         for key, filename in [('per_subject', 'event_metrics.csv'), ('pooled', 'pooled_metrics.csv'),
                               ('macro', 'macro_subject_metrics.csv')]:
             summary[key].to_csv(out/filename, index=False)
-        nonempty_errors = [table for table in all_errors if not table.empty]
-        errors = pd.concat(nonempty_errors, ignore_index=True) if nonempty_errors else all_errors[0]
         errors.to_csv(out/'timing_errors.csv', index=False)
     else:
         (out/'event_metrics.csv').unlink(missing_ok=True)
@@ -166,6 +169,7 @@ def main(args):
         (out/'timing_errors.csv').unlink(missing_ok=True)
     (out/'report.json').write_text(json.dumps(dict(run=str(run), checkpoint_epoch=state['epoch'], decoder=policy,
         recordings=reports, evaluated=args.evaluate, tolerance_ms=args.tolerance_ms if args.evaluate else None,
+        include_mae=bool(args.evaluate and getattr(args, 'include_mae', False)),
         feature_cache=getattr(backbone, 'feature_cache', None).stats() if getattr(backbone, 'feature_cache', None) is not None else None), indent=2))
     print(f'Saved predicted timestamps to {out / "events.csv"}')
 

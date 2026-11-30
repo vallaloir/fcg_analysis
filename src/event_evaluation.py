@@ -28,6 +28,10 @@ def evaluate_predictions(
         - macro: event, precision, recall, f1 averaged across subjects.
         - timing_errors: event, prediction_s, annotation_s, error_ms, participant_id.
           Error is prediction minus annotation; positive means a late prediction.
+        With config.include_mae, metric tables also contain mae_ms, calculated
+        only from same-class matches within tolerance. No matches gives NaN.
+        Pooled MAE weights every match equally; macro MAE averages defined
+        subject MAEs equally. Misses and false positives do not enter MAE.
         Undefined metrics are NaN and omitted from the corresponding macro mean.
 
     Both tables require participant_id (subXXX), event, time_s. Prediction score
@@ -59,10 +63,11 @@ def evaluate_predictions(
                                                   config.tolerance_ms / 1000, bounds)
             rows.append(metrics.assign(participant_id=participant))
             errors.append(timing.assign(participant_id=participant))
-    summary = evaluation_summary(pd.concat(rows, ignore_index=True))
     nonempty_errors = [table for table in errors if not table.empty]
     timing = (pd.concat(nonempty_errors, ignore_index=True) if nonempty_errors
               else pd.DataFrame(columns=['event', 'prediction_s', 'annotation_s', 'error_ms', 'participant_id']))
+    summary = evaluation_summary(pd.concat(rows, ignore_index=True),
+                                 timing if config.include_mae else None)
     return dict(**summary, timing_errors=timing)
 
 
@@ -88,12 +93,28 @@ def evaluate_recording(
     return evaluate_predictions(*tables, config)
 
 
-def evaluation_summary(metrics: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Pool interval counts per subject before calculating subject averages."""
+def evaluation_summary(
+    metrics: pd.DataFrame,
+    timing_errors: pd.DataFrame | None = None,
+) -> dict[str, pd.DataFrame]:
+    """Pool intervals before subject averages; optionally add matched-event MAE.
+
+    timing_errors must contain the matched event, participant_id, and error_ms
+    rows for these metrics. Pooled MAE is computed from individual errors,
+    rather than averaging interval or subject MAEs. Empty groups remain NaN.
+    """
     per_subject = summarize_metrics(metrics, ('participant_id', 'event'))
-    return dict(per_subject=per_subject,
-                pooled=summarize_metrics(per_subject, ('event',)),
-                macro=per_subject.groupby('event', as_index=False)[['precision', 'recall', 'f1']].mean())
+    pooled = summarize_metrics(per_subject, ('event',))
+    columns = ['precision', 'recall', 'f1']
+    if timing_errors is not None:
+        errors = timing_errors.assign(mae_ms=timing_errors.error_ms.astype(float).abs())
+        for table, by in [(per_subject, ['participant_id', 'event']), (pooled, ['event'])]:
+            means = errors.groupby(by, as_index=False)['mae_ms'].mean()
+            merged = table.merge(means, on=by, how='left', validate='one_to_one')
+            table['mae_ms'] = merged.mae_ms.to_numpy()
+        columns.append('mae_ms')
+    return dict(per_subject=per_subject, pooled=pooled,
+                macro=per_subject.groupby('event', as_index=False)[columns].mean())
 
 def evaluate_timestamps(
     predicted: pd.DataFrame,

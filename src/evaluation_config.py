@@ -16,6 +16,8 @@ class EvaluationConfig:
     # Use (recording_start, recording_start + 300) for its first five minutes.
     # None evaluates the full supplied recording; callers must provide full coverage.
     intervals: tuple[tuple[float, float], ...] | None = None
+    # Timing MAE uses only same-class matches within tolerance, in milliseconds.
+    include_mae: bool = False
 
     def __post_init__(self):
         if not isinstance(self.task, Task) or not isinstance(self.phase, Phase):
