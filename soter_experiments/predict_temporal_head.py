@@ -12,67 +12,33 @@ import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
-from src.enums import Device, Phase, Task
+from src.enums import Phase, Task
 from src.evaluation_config import EvaluationConfig
-from src.foster_config import FOSTERCardiacConfig, FOSTERRespiratoryConfig
 from soter_experiments.postprocessing import (
     checkpoint_id, scores_to_events, validate_postprocessing,
 )
-from soter_experiments.model import TemporalHead, load_backbone
+from src.temporal_head import TemporalHead
+from soter_experiments.model import load_backbone
 from src.event_evaluation import evaluate_recording, evaluation_summary
-from soter_experiments.input_processing import correct_polarity
+from soter_experiments.input_processing import prepare_signal
 from soter_experiments.inference import score_windows
 
 
-def load_postprocessing(state, run, config_path=None):
-    """Load a frozen checkpoint-bound policy; never fit at prediction."""
-    policy = (json.loads(Path(config_path).read_text()) if config_path is not None
-              else state['metadata'].get('decoder'))
-    if policy is None and (Path(run)/'decoder.json').exists():
-        policy = json.loads((Path(run)/'decoder.json').read_text())
-    if policy is None:
-        raise ValueError('This run has no saved postprocessing settings; use a calibrated run')
-    if policy['checkpoint_id'] != checkpoint_id(state) or policy['events'] != state['metadata']['events']:
+def load_postprocessing(state, config_path):
+    """Read an explicit frozen policy and verify its head/input binding."""
+    policy = json.loads(Path(config_path).read_text())
+    if not isinstance(policy, dict):
+        raise ValueError('Postprocessing config must contain a policy object')
+    if policy.get('checkpoint_id') != checkpoint_id(state) or policy.get('events') != state['metadata']['events']:
         raise ValueError('Postprocessing does not match the head weights, event order, or input configuration')
     validate_postprocessing(policy)
     return policy
 
 
-def prepare_signal(path, metadata):
-    """Shared full-recording preprocessing; requires no label CSV or dataset split."""
-    path = Path(path)
-    if not path.stem.startswith('sub') or not path.stem[3:].isdigit():
-        raise ValueError('Expected a FOSTER filename subXXX.csv')
-    if metadata.get('time_col', 'Time') != 'Time' or metadata.get('time_scale', 1.) != 1.:
-        raise ValueError('Shared FOSTER preprocessing expects native Time in seconds')
-    times = pd.read_csv(path, usecols=['Time'], nrows=2).Time.to_numpy(float)
-    if len(times) != 2 or not np.isfinite(times).all() or times[1] <= times[0]:
-        raise ValueError('Invalid initial recording timestamps')
-    config_type = FOSTERCardiacConfig if metadata['task'] == 'cardiac' else FOSTERRespiratoryConfig
-    config = config_type(fm_patch_size=1, parameters_file=metadata['parameters_file'],
-                         data_dir=str(path.parent), device=Device.PZT,
-                         resampling_frequency=int(metadata['fs']), target_transform=None)
-    signal = config.transform(int(path.stem[3:]), config.parameters_file, config.data_dir,
-                              config.resampling_frequency, config.device, config.task)
-    signal = correct_polarity(np.asarray(signal, dtype=np.float32).reshape(-1, 1),
-                              path.stem, metadata.get('flip_subjects', ()))
-    limit = metadata.get('recording_seconds')
-    if limit is not None:
-        if not np.isfinite(limit) or limit <= 0:
-            raise ValueError('Saved recording-seconds must be finite and positive')
-        signal = signal[:int(limit * metadata['fs'])]
-    if not np.isfinite(signal).all() or len(signal) < metadata['window']:
-        raise ValueError('Recording must contain finite values and at least one full model window')
-    starts = list(range(0, len(signal)-metadata['window']+1, metadata['stride']))
-    if starts[-1] != len(signal)-metadata['window']:
-        starts.append(len(signal)-metadata['window'])  # Real tail samples; no artificial padding.
-    return dict(signal=signal, starts=np.asarray(starts), t0=float(times[0]), fs=metadata['fs'])
-
-
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--run', required=True, help='Run containing the saved head, manifest, and postprocessing')
-    p.add_argument('--postprocessing-config', help='Separately calibrated, checkpoint-bound policy JSON')
+    p.add_argument('--run', required=True, help='Run containing the saved head and subject manifest')
+    p.add_argument('--postprocessing-config', required=True, help='Separately calibrated, checkpoint-bound policy JSON')
     selection = p.add_argument_group('Data selection')
     selection.add_argument('--split', choices=['val', 'test', 'train'], default='val')
     selection.add_argument('--subjects', type=int, nargs='+', help='Optional subject IDs from the selected saved split')
@@ -95,7 +61,7 @@ def main(args):
     run = Path(args.run).resolve()
     state = torch.load(run/'best_head.pt', map_location='cpu', weights_only=True)
     metadata = state['metadata']
-    policy = load_postprocessing(state, run, getattr(args, 'postprocessing_config', None))
+    policy = load_postprocessing(state, args.postprocessing_config)
     if (not np.isfinite(args.start_seconds) or args.start_seconds < 0 or
             (args.duration_seconds is not None and
              (not np.isfinite(args.duration_seconds) or args.duration_seconds <= 0))):
@@ -169,8 +135,8 @@ def main(args):
         (out/'pooled_metrics.csv').unlink(missing_ok=True)
         (out/'macro_subject_metrics.csv').unlink(missing_ok=True)
         (out/'timing_errors.csv').unlink(missing_ok=True)
-    (out/'report.json').write_text(json.dumps(dict(run=str(run), checkpoint_epoch=state['epoch'], decoder=policy,
-        postprocessing_config=str(Path(args.postprocessing_config).resolve()) if getattr(args, 'postprocessing_config', None) else None,
+    (out/'report.json').write_text(json.dumps(dict(run=str(run), checkpoint_epoch=state['epoch'], postprocessing=policy,
+        postprocessing_config=str(Path(args.postprocessing_config).resolve()),
         recordings=reports, evaluated=args.evaluate, tolerance_ms=args.tolerance_ms if args.evaluate else None,
         include_mae=bool(args.evaluate and getattr(args, 'include_mae', False)),
         feature_cache=getattr(backbone, 'feature_cache', None).stats() if getattr(backbone, 'feature_cache', None) is not None else None), indent=2))

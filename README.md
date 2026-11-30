@@ -148,15 +148,17 @@ A future MOMENT/DETR adapter should convert query class IDs to event names and w
 
 ## SOTER EXPERIMENTS
 
-The pipeline uses shared FOSTER signal preprocessing and windowing, trains a temporal CNN on frozen SOTER features, and calibrates postprocessing to turn channel scores into labelled timestamps.
+The pipeline has three commands: train a temporal CNN on frozen SOTER features, calibrate its postprocessing on validation recordings, and predict/evaluate event timestamps. Signal preprocessing and windowing use the shared FOSTER implementation.
 
-- `model.py`: frozen SOTER loading/feature extraction and the temporal CNN head, independent of FOSTER.
+- `model.py`: frozen SOTER loading and feature extraction.
+- `src/temporal_head.py`: shared temporal CNN, mapping `[batch, positions, features]` to event logits; independent of the backbone.
 - `feature_cache.py`: reusable on-demand disk caching of frozen features.
-- `input_processing.py`: window normalization and signal polarity correction.
-- `inference.py`: window scoring, overlap averaging, and validation clip preparation.
-- `train_temporal_head.py`: dataset adapter, Gaussian targets, normalization, head training, and post-training postprocessing calibration.
+- `input_processing.py`: recording preparation, normalization, and signal polarity correction.
+- `inference.py`: window scoring and overlap averaging.
+- `train_temporal_head.py`: dataset adapter, Gaussian targets, head training, and validation-loss checkpoint selection.
 - `postprocessing.py`: overlap averaging, score-to-timestamp conversion, and binding postprocessing settings to a checkpoint.
-- `calibration.py`: cardiac sound-gate/class-margin selection and post-training export of postprocessing settings.
+- `calibration.py`: pure threshold/margin fitting from annotated validation scores.
+- `calibrate_temporal_head.py`: standalone validation scoring and policy export.
 - `predict_temporal_head.py`: label-free recording inference and optional annotation-based evaluation.
 - `inspect.ipynb`: lightweight viewer for saved losses, postprocessing settings, and predictions.
 
@@ -174,7 +176,7 @@ uv run --group soter hf download SII-fkchen/SOTER config.json model.safetensors
 
 Use the downloaded directory as `--checkpoint` and the clone root as `--soter-repo`.
 
-### Train and calibrate a new head
+### Train a temporal head
 
 Training uses `TRAIN_IDS`, `VAL_IDS`, and `TEST_IDS` from [foster_config.py](src/foster_config.py), which also defines subject exclusions and signal polarity. The configured split has 24 training, 5 validation and 5 reserved test subjects. Each run saves its subject assignments and inversion list for reproducibility. The seed controls initialization and training shuffling.
 
@@ -199,22 +201,11 @@ Training has two recording modes: full recordings by default, or `--first-300-se
 
 The duration is saved with the checkpoint and used by full-loss evaluation and prediction. Shared component preprocessing runs on the full recording before window selection; source CSVs are not modified.
 
-After selecting the best validation-loss head, the default cardiac postprocessing:
-
-1. Predicts validation intervals at offsets 30 s and 120 s (3 s each).
-2. Selects the sound threshold and S1-minus-S2 score-margin cutoff from those intervals.
-3. Freezes the settings and evaluates offset 240 s (3 s).
-4. Saves `decoder.json`, includes it in `best_head.pt` metadata, and writes decoded validation timestamps and event metrics.
-
-These later intervals are held out from postprocessing calibration, but remain validation data used in model development. They are not independent test performance. Calibration/evaluation intervals must be disjoint and fit inside the recordings; those constraints are checked before training. Customize them with `--postprocessing-calibration-starts`, `--postprocessing-evaluation-starts`, and `--postprocessing-segment-seconds`.
-
-`--postprocessing-mode auto` selects margin calibration for cardiac tasks and independent peak detection for respiration. Independent mode uses a fixed threshold of 0.5 (or `--postprocessing-threshold`) for each event; it does not fit thresholds or run post-training clip evaluation. Use prediction with `--evaluate` to assess respiratory timestamps. `--postprocessing-mode none` skips postprocessing. For cardiac margin mode, `--postprocessing-threshold` fixes the gate and `--postprocessing-margin-cutoff` supplies a manual margin; otherwise these settings are fitted on validation clips.
-
-Calibration adds an inference pass after training; `--max-batches` caps the head-training/validation loops, not those configured postprocessing intervals. `--postprocessing-batch-size 1` limits inference memory. CPU decoding uses one thread by default (`--postprocessing-cpu-threads`). Epoch durations and elapsed time are saved in `history.csv`; preprocessing progress is printed per subject. Shared files and test recordings are not modified or used for calibration.
+Training saves `best_head.pt`, input settings in `config.json`, the subject `manifest.csv`, loss/timing history, and a validation-window preview. It does not fit thresholds or predict event timestamps. `--max-batches` caps training and validation-loss batches only; omit it to use all eligible windows.
 
 ### Standalone cardiac calibration
 
-Calibration fits the sound-detection threshold and S1/S2 assignment cutoff for a saved cardiac head. It runs independently of training and evaluation. Train with `--postprocessing-mode none` to skip calibration during training, then run:
+Calibration fits the sound-detection threshold and S1/S2 assignment cutoff for a saved cardiac head. It runs after training, independently of evaluation:
 
 ```bash
 uv run --group soter python -u -m soter_experiments.calibrate_temporal_head \
@@ -223,44 +214,51 @@ uv run --group soter python -u -m soter_experiments.calibrate_temporal_head \
   --device cpu --batch-size 2
 ```
 
-This command selects only validation subjects from the saved manifest and uses each full eligible recording, respecting the checkpoint's first-300-second limit if present. Input paths and SOTER settings come from the checkpoint/manifest. It fits the sound threshold (0.20–0.90, step 0.05) by mean-subject sound F1, then the S1-minus-S2 cutoff (−1 to 1, step 0.01) by balanced class accuracy among matched sounds. Matching tolerance defaults to ±50 ms. Separation stays at 150 ms and smoothing is disabled.
+This command selects only validation subjects from the saved manifest and uses each full eligible recording, respecting the checkpoint's first-300-second limit if present. Input paths and SOTER settings come from the checkpoint/manifest. It fits the sound threshold (0.20–0.90, step 0.05) by mean-subject sound F1, then the S1-minus-S2 cutoff (−1 to 1, step 0.01) by balanced class accuracy among matched sounds. Matching tolerance defaults to ±50 ms. Separation stays at 150 ms and smoothing is disabled. To use selected clips instead of full recordings, repeat `--interval START END`, for example:
 
-Output defaults to `RUN/calibration_full_validation/`; the directory must not already exist. Use `--out` to choose another destination. It contains:
+```bash
+--interval 15 45 --interval 65 95 --interval 115 145
+```
+
+These are half-open intervals in seconds relative to each recording's start. Intervals must be disjoint and fit inside every selected recording. Full and clip calibration use the same fitting implementation. Respiratory heads can be trained with the training command; automatic calibration currently supports cardiac S1/S2 only.
+
+Output defaults to `RUN/calibration/`; the directory must not already exist. Use `--out` to choose another destination. It contains:
 
 - `postprocessing.json`: fitted parameters, calibration coverage and search grids, and an identifier binding the policy to the head and input configuration.
 - `threshold_search.csv`: candidate thresholds and their mean-subject sound F1.
-- `subXXX_scores.npz`: recording-level scores for each calibration subject.
+- `subXXX_clipNNN_scores.npz`: scores for each subject/interval.
 - `report.json`: checkpoint, selected recordings, fitted parameters, and cache statistics.
 
-The checkpoint and its embedded policy are not modified. Calibration fit statistics describe the fitting data, not independent evaluation performance. Test subjects are never used for fitting.
+The training checkpoint is not modified. Calibration fit statistics describe the fitting data, not independent evaluation performance. Test subjects are never used for fitting.
 
 Load the resulting frozen policy explicitly for final test evaluation:
 
 ```bash
 uv run --group soter python -u -m soter_experiments.predict_temporal_head \
   --run soter_experiments/runs/cardiac_run \
-  --postprocessing-config soter_experiments/runs/cardiac_run/calibration_full_validation/postprocessing.json \
+  --postprocessing-config soter_experiments/runs/cardiac_run/calibration/postprocessing.json \
   --split test --evaluate --include-mae --save-scores \
   --feature-cache-dir soter_experiments/feature_cache \
   --device cpu --batch-size 2 \
   --out soter_experiments/runs/cardiac_run/test_evaluation
 ```
 
-Prediction verifies that the policy matches the saved head/input configuration and never refits it. Omit `--postprocessing-config` to use the policy embedded in the run, if available. Changing the policy file does not require retraining or changing embeddings.
+Prediction requires `--postprocessing-config`, verifies its head/input binding, and applies it without refitting. The checkpoint and calibrated policy are separate artifacts.
 
 ### Polarity correction
 
 The shared dataset multiplies signals from `SUBJECTS_TO_BE_INVERTED` by −1 before windowing. Each checkpoint saves this polarity policy as `flip_subjects`, which prediction and loss evaluation use to reproduce its inputs. Gaussian target generation and normalization are configured by the SOTER pipeline.
 
-Postprocessing consists of peak detection and score-based event assignment. Its saved settings use the `decoder` metadata key and `decoder.json` filename.
+Postprocessing detects peaks and assigns event classes from channel scores. Its parameters and calibration provenance are saved in `postprocessing.json`.
 
 ### Predict labelled timestamps
 
-Prediction requires a policy saved with the run or supplied through `--postprocessing-config`. For a run with embedded postprocessing:
+Use an explicit calibrated policy for prediction:
 
 ```bash
 uv run --group soter python -u -m soter_experiments.predict_temporal_head \
   --run soter_experiments/runs/cardiac_run \
+  --postprocessing-config soter_experiments/runs/cardiac_run/calibration/postprocessing.json \
   --subjects 11 --start-seconds 240 --duration-seconds 3 \
   --save-scores --evaluate
 ```
@@ -279,11 +277,11 @@ Output defaults to `RUN/predictions/`:
 - `event_metrics.csv` with `--evaluate`: same-class, one-to-one event matching within tolerance.
 - `timing_errors.csv` with `--evaluate`: matched prediction/annotation times and signed errors in milliseconds.
 
-Prediction checks that saved postprocessing settings match the head weights, input settings, and event order. Keep the calibrated checkpoint and saved manifest together in the run directory.
+Prediction checks that saved postprocessing settings match the head weights, input settings, and event order. Keep the head, manifest, and selected policy available for reproducible inference.
 
 ### Cache frozen SOTER features
 
-Add this flag to training, prediction, or full-loss evaluation to enable a reusable cache:
+Add this flag to training, calibration, prediction, or full-loss evaluation to enable a reusable cache:
 
 ```bash
 --feature-cache-dir soter_experiments/runs/feature_cache

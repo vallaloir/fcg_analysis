@@ -1,4 +1,4 @@
-"""Evaluate a saved head on every full validation window; no training or decoding."""
+"""Evaluate a saved head on every full validation window; no training or timestamp postprocessing."""
 import argparse
 import json
 from pathlib import Path
@@ -11,7 +11,8 @@ import torch
 from torch.utils.data import DataLoader
 
 from soter_experiments.postprocessing import checkpoint_id
-from soter_experiments.model import TemporalHead, features, load_backbone
+from src.temporal_head import TemporalHead
+from soter_experiments.model import features, load_backbone
 from soter_experiments.train_temporal_head import Windows, heatmap_loss, read_record
 from soter_experiments.input_processing import normalize_windows
 

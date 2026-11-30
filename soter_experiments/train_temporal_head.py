@@ -25,7 +25,8 @@ from src.foster_config import (
 )
 from src.foster_dataset import FOSTERDataset
 from src.preprocessing import make_windows_for
-from soter_experiments.model import TemporalHead, features, load_backbone
+from src.temporal_head import TemporalHead
+from soter_experiments.model import features, load_backbone
 from soter_experiments.input_processing import normalize_windows, correct_polarity
 
 TASKS = {
@@ -131,8 +132,8 @@ def read_record(row, args):
         valid &= annotations['starts'] + args.window <= int(recording_seconds * args.fs)
     if not valid.any():
         raise ValueError(f'{participant}: no full windows within recording limit; decrease window length')
-    # The shared dataset already applied today's polarity policy. Reconcile
-    # older checkpoints to their saved policy instead of flipping twice.
+    # The shared dataset already applied its polarity policy. Reconcile with
+    # the requested saved policy instead of flipping twice.
     desired_flips = set(getattr(args, 'flip_subjects', SUBJECTS_TO_BE_INVERTED))
     adjustment = desired_flips.symmetric_difference(SUBJECTS_TO_BE_INVERTED)
     return dict(id=participant, split=row.split,
@@ -251,9 +252,6 @@ def main(args):
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = torch.device(args.device)
-    if args.postprocessing_mode == 'auto':
-        args.postprocessing_mode = 'sound_then_margin' if args.task == 'cardiac' else 'independent'
-    validate_postprocessing_plan(args, [])
     manifest = make_manifest(args)
     # Save the current shared policy so later inference reproduces these inputs.
     args.flip_subjects = list(SUBJECTS_TO_BE_INVERTED)
@@ -267,7 +265,6 @@ def main(args):
         started = time.perf_counter()
         records.append(read_record(row, args))
         print(f'Prepared {row.participant_id} ({i}/{len(selected)}) in {time.perf_counter()-started:.1f}s', flush=True)
-    validate_postprocessing_plan(args, records)
     normalization = dict(normalization=args.normalization, normalization_epsilon=1e-8,
                          minimum=None, scale=None)
     if args.normalization == 'global_minmax':
@@ -344,44 +341,10 @@ def main(args):
     state = torch.load(out/'best_head.pt', map_location=device, weights_only=True)
     head.load_state_dict(state['head_state_dict'])
     save_preview(backbone, head, loaders['val'], ds['val'], device, args, out)
-    from soter_experiments.calibration import finalize_training
-    finalize_training(out, args, metadata, records, manifest, backbone, head)
     cache = getattr(backbone, 'feature_cache', None)
     if cache is not None:
         (out/'feature_cache_stats.json').write_text(json.dumps(cache.stats(), indent=2))
     print(f'Saved run to {out}; total elapsed {time.perf_counter()-began:.1f}s', flush=True)
-
-
-def validate_postprocessing_plan(args, records):
-    if args.postprocessing_mode == 'none':
-        return
-    if (args.postprocessing_batch_size < 1 or args.postprocessing_cpu_threads < 1 or not np.isfinite(args.postprocessing_tolerance_ms)
-            or args.postprocessing_tolerance_ms < 0 or not np.isfinite(args.postprocessing_separation_ms)
-            or args.postprocessing_separation_ms < 0):
-        raise ValueError('Invalid postprocessing batch size, tolerance, or separation')
-    if args.postprocessing_threshold is not None and not 0 <= args.postprocessing_threshold <= 1:
-        raise ValueError('Postprocessing threshold must be in [0, 1]')
-    if args.postprocessing_margin_cutoff is not None and not -1 <= args.postprocessing_margin_cutoff <= 1:
-        raise ValueError('Postprocessing margin must be in [-1, 1]')
-    if args.postprocessing_mode == 'independent' and args.postprocessing_margin_cutoff is not None:
-        raise ValueError('A margin cutoff requires sound_then_margin postprocessing')
-    if args.postprocessing_mode != 'sound_then_margin':
-        return
-    starts = args.postprocessing_calibration_starts+args.postprocessing_evaluation_starts
-    duration = args.postprocessing_segment_seconds
-    if not args.postprocessing_calibration_starts or duration <= 0 or not np.isfinite(duration):
-        raise ValueError('Postprocessing calibration needs intervals with positive finite duration')
-    if any(s < 0 or not np.isfinite(s) for s in starts):
-        raise ValueError('Postprocessing interval offsets must be finite and nonnegative')
-    limit = getattr(args, 'recording_seconds', None)
-    if limit is not None and max(starts)+duration > limit:
-        raise ValueError('Postprocessing intervals must stay within recording-seconds')
-    ordered = sorted(starts)
-    if any(a+duration > b for a, b in zip(ordered, ordered[1:])):
-        raise ValueError('Postprocessing calibration/evaluation intervals must not overlap')
-    for record in records:
-        if record['split'] == 'val' and max(starts)+duration > (record['starts'][-1]+record['x'].shape[1])/record['fs']:
-            raise ValueError(f'{record["id"]}: postprocessing intervals exceed the recording; adjust starts or use --postprocessing-mode none')
 
 
 def save_preview(backbone, head, loader, dataset, device, args, out):
@@ -425,17 +388,6 @@ def parser():
     p.add_argument('--epochs', type=int, default=3)
     p.add_argument('--max-batches', type=int, default=0, help='Limit each epoch/split for pipeline checks; 0 = all')
     p.add_argument('--positive-weight', type=float, default=5.)
-    p.add_argument('--postprocessing-mode', choices=['auto', 'sound_then_margin', 'independent', 'none'], default='auto',
-                   help='auto: calibrate cardiac gate/margin; independent thresholds for respiration')
-    p.add_argument('--postprocessing-calibration-starts', type=float, nargs='+', default=[30., 120.])
-    p.add_argument('--postprocessing-evaluation-starts', type=float, nargs='*', default=[240.])
-    p.add_argument('--postprocessing-segment-seconds', type=float, default=3.)
-    p.add_argument('--postprocessing-batch-size', type=int, default=1)
-    p.add_argument('--postprocessing-cpu-threads', type=int, default=1)
-    p.add_argument('--postprocessing-threshold', type=float, help='Fix the gate/independent threshold instead of searching it')
-    p.add_argument('--postprocessing-margin-cutoff', type=float, help='Explicit manual margin; otherwise recalibrate for this head')
-    p.add_argument('--postprocessing-separation-ms', type=float, default=150.)
-    p.add_argument('--postprocessing-tolerance-ms', type=float, default=50., help='Calibration/evaluation matching tolerance only')
     p.add_argument('--lr', type=float, default=1e-3)
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')

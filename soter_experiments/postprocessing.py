@@ -1,4 +1,4 @@
-"""Checkpoint-bound timestamp decoding and event evaluation; no model inference."""
+"""Checkpoint-bound score postprocessing and overlap aggregation."""
 from hashlib import sha256
 import json
 
@@ -7,9 +7,6 @@ import pandas as pd
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks
 
-# Keep historical imports working for notebooks and completed experiments.
-from src.event_evaluation import evaluate_timestamps, match_events, summarize_metrics
-
 
 def checkpoint_id(state):
     """Stable across adding postprocessing metadata, but sensitive to head/input changes."""
@@ -17,9 +14,8 @@ def checkpoint_id(state):
             'normalization_epsilon', 'minimum', 'scale', 'feature_dim', 'width', 'checkpoint']
     metadata = state['metadata']
     identity = {key: metadata.get(key) for key in keys}
-    identity['normalization'] = metadata.get('normalization', 'global_minmax')
+    identity['normalization'] = metadata['normalization']
     identity['normalization_epsilon'] = metadata.get('normalization_epsilon', 1e-8)
-    # Preserve identities of legacy checkpoints without polarity correction.
     if metadata.get('flip_subjects'):
         identity['flip_subjects'] = sorted(set(metadata['flip_subjects']))
     if metadata.get('recording_seconds') is not None:
@@ -86,6 +82,18 @@ def find_event_peaks(time_s, scores, fs, threshold=.5, separation=.15, smoothing
     return decoded
 
 
+def sound_candidates(time_s, scores, fs, threshold, separation, smoothing_ms=0.):
+    """Label-free candidate detection; scores and time samples are the only inputs."""
+    if scores.shape[1] != 2:
+        raise ValueError('Two-stage classification requires exactly two event channels')
+    times, confidence = find_event_peaks(time_s, scores.max(axis=1, keepdims=True), fs,
+                                     threshold, separation, smoothing_ms)[0]
+    indices = np.searchsorted(time_s, times)
+    # Classification uses channel values at the detected candidate, not a ground-truth neighborhood.
+    margin = scores[indices, 0]-scores[indices, 1]
+    return pd.DataFrame(dict(time_s=times, score=confidence, margin=margin))
+
+
 def scores_to_events(time_s, scores, fs, config):
     """Predict time_s/event/score/margin without accessing annotations."""
     validate_postprocessing(config)
@@ -96,12 +104,9 @@ def scores_to_events(time_s, scores, fs, config):
     separation, smoothing = p.get('separation', .15), p.get('smoothing_ms', 0.)
     rows = []
     if config['method'] == 'sound_then_margin':
-        times, strength = find_event_peaks(time_s, scores.max(axis=1, keepdims=True), fs,
-                                        p['sound_threshold'], separation, smoothing)[0]
-        index = np.searchsorted(time_s, times)
-        margin = scores[index, 0]-scores[index, 1]
-        labels = np.where(margin >= p['margin_cutoff'], events[0], events[1])
-        rows = [dict(time_s=t, event=e, score=s, margin=m) for t, e, s, m in zip(times, labels, strength, margin)]
+        candidates = sound_candidates(time_s, scores, fs, p['sound_threshold'], separation, smoothing)
+        candidates['event'] = np.where(candidates.margin >= p['margin_cutoff'], events[0], events[1])
+        rows = candidates.to_dict('records')
     else:
         for k, event in enumerate(events):
             times, strength = find_event_peaks(time_s, scores[:, k:k+1], fs,

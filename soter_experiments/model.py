@@ -1,4 +1,4 @@
-"""SOTER backbone, optional feature caching, and the trainable temporal head.
+"""Frozen SOTER backbone loading and optional feature caching.
 
 This module has no dependency on FOSTER datasets, labels, splits or polarity.
 """
@@ -6,22 +6,7 @@ from pathlib import Path
 import sys
 
 import torch
-from torch import nn
 
-
-class TemporalHead(nn.Module):
-    """[B,T,C*H] -> independent event logits [B,T,K]. No temporal pooling."""
-    def __init__(self, feature_dim, n_events, width=64):
-        super().__init__()
-        self.norm = nn.LayerNorm(feature_dim)
-        self.net = nn.Sequential(
-            nn.Conv1d(feature_dim, width, 1), nn.GELU(),
-            nn.Conv1d(width, width, 7, padding=3), nn.GELU(),
-            nn.Dropout(.1), nn.Conv1d(width, n_events, 1),
-        )
-
-    def forward(self, features):
-        return self.net(self.norm(features).transpose(1, 2)).transpose(1, 2)
 
 
 def load_backbone(args, device):

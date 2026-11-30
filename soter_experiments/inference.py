@@ -1,6 +1,5 @@
-"""Window scoring and validation clips for frozen SOTER inference."""
+"""Window scoring and overlap aggregation for frozen-backbone inference."""
 import numpy as np
-import pandas as pd
 import torch
 from soter_experiments.input_processing import normalize_windows
 from soter_experiments.model import features
@@ -36,24 +35,3 @@ def score_windows(backbone, head, metadata, starts, get_windows, t0, device,
     origin, merged = merge_scores(np.concatenate(probability), starts[ids])
     return dict(time_s=t0+(origin+np.arange(len(merged)))/fs, scores=merged,
                 bounds=np.asarray(bounds), fs=fs)
-
-
-def validation_clips(backbone, head, metadata, records, manifest, starts, duration,
-                     device, batch_size=1):
-    """Only validation records; their model inputs were already normalized by training."""
-    clips = []
-    for record in records:
-        if record['split'] != 'val':
-            continue
-        row = manifest.loc[manifest.participant_id == record['id']].iloc[0]
-        labels = pd.read_csv(row.label_csv)
-        labels['event'] = labels.event.astype(str).str.strip()
-        for offset in starts:
-            bounds = [record['t0']+offset, record['t0']+offset+duration]
-            print(f'Postprocessing validation: {record["id"]}, offset {offset:g}s', flush=True)
-            scored = score_windows(backbone, head, metadata, record['starts'],
-                                   lambda ids: record['x'][ids], record['t0'], device,
-                                   bounds, batch_size, normalized=True)
-            clips.append(dict(scored, scores=scored['scores'][None], events=metadata['events'],
-                              labels=labels, participant=record['id'], offset=offset))
-    return clips

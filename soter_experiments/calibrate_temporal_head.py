@@ -1,4 +1,4 @@
-"""Fit cardiac postprocessing on full validation recordings from a saved run.
+"""Fit cardiac postprocessing on validation recordings or selected time intervals.
 
 Writes a checkpoint-bound policy and reusable scores; never modifies the head or
 its existing postprocessing. A saved recording-duration limit is respected.
@@ -18,9 +18,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 from soter_experiments.calibration import calibrate_postprocessing
 from soter_experiments.inference import score_windows
-from soter_experiments.model import TemporalHead, load_backbone
+from src.temporal_head import TemporalHead
+from soter_experiments.model import load_backbone
 from soter_experiments.postprocessing import checkpoint_id, postprocessing_config
-from soter_experiments.predict_temporal_head import prepare_signal
+from soter_experiments.input_processing import prepare_signal
 
 
 def parser():
@@ -30,8 +31,26 @@ def parser():
     p.add_argument('--device', default='cpu')
     p.add_argument('--batch-size', type=int, default=2)
     p.add_argument('--tolerance-ms', type=float, default=50.)
-    p.add_argument('--out', help='New output directory; default RUN/calibration_full_validation')
+    p.add_argument('--interval', type=float, nargs=2, action='append', metavar=('START', 'END'),
+                   help='Repeat for disjoint clips, in seconds from recording start; default: full recordings')
+    p.add_argument('--out', help='New output directory; default RUN/calibration')
     return p
+
+
+def calibration_bounds(intervals, begin, end):
+    """Convert nonoverlapping relative clips to covered absolute [begin, end) bounds."""
+    if intervals is None:
+        return [(begin, end)]
+    bounds = sorted((begin + start, begin + stop) for start, stop in intervals)
+    previous_end = begin
+    for start, stop in bounds:
+        if (not np.isfinite([start, stop]).all() or stop <= start or start < previous_end
+                or stop > end):
+            raise ValueError('Calibration intervals must be finite, nonempty, disjoint, and within each recording')
+        previous_end = stop
+    if not bounds:
+        raise ValueError('Specify at least one calibration interval')
+    return bounds
 
 
 def main(args):
@@ -51,7 +70,7 @@ def main(args):
         for path in [row.signal_csv, row.label_csv]:
             if not Path(path).is_file():
                 raise FileNotFoundError(f'Saved validation input not found: {path}')
-    out = Path(args.out) if args.out else run/'calibration_full_validation'
+    out = Path(args.out) if args.out else run/'calibration'
     if out.exists():
         raise FileExistsError(f'Use a new calibration output directory: {out}')
     device = torch.device(args.device)
@@ -66,28 +85,32 @@ def main(args):
     out.mkdir(parents=True, exist_ok=False)
     clips, coverage = [], []
     for row in rows.itertuples(index=False):
-        print(f'Calibration scoring: {row.participant_id}, full eligible recording', flush=True)
+        print(f'Calibration scoring: {row.participant_id}', flush=True)
         record = prepare_signal(row.signal_csv, metadata)
         begin = record['t0']
         end = begin + len(record['signal'])/metadata['fs']
-        scored = score_windows(backbone, head, metadata, record['starts'],
-            lambda ids: np.stack([record['signal'][s:s+metadata['window']] for s in record['starts'][ids]]),
-            begin, device, [begin, end], args.batch_size)
         labels = pd.read_csv(row.label_csv)
         labels['event'] = labels.event.astype(str).str.strip()
         if not np.isfinite(pd.to_numeric(labels.time_s, errors='raise')).all():
             raise ValueError('Nonfinite calibration annotation times')
-        np.savez_compressed(out/f'{row.participant_id}_scores.npz', **scored,
-                            events=np.array(metadata['events']), checkpoint_id=np.array(checkpoint_id(state)))
-        clips.append(dict(scored, scores=scored['scores'][None], labels=labels,
-                          events=metadata['events'], participant=row.participant_id))
-        coverage.append(dict(participant_id=row.participant_id, begin=begin, end=end,
-                             windows=len(record['starts']), signal_csv=str(row.signal_csv), label_csv=str(row.label_csv)))
+        for index, bounds in enumerate(calibration_bounds(args.interval, begin, end)):
+            print(f'  interval {bounds[0]:g}–{bounds[1]:g} s', flush=True)
+            scored = score_windows(backbone, head, metadata, record['starts'],
+                lambda ids: np.stack([record['signal'][s:s+metadata['window']] for s in record['starts'][ids]]),
+                begin, device, bounds, args.batch_size)
+            score_file = out/f'{row.participant_id}_clip{index:03d}_scores.npz'
+            np.savez_compressed(score_file, **scored, events=np.array(metadata['events']),
+                                checkpoint_id=np.array(checkpoint_id(state)))
+            clips.append(dict(scored, scores=scored['scores'][None], labels=labels,
+                              events=metadata['events'], participant=row.participant_id))
+            coverage.append(dict(participant_id=row.participant_id, begin=bounds[0], end=bounds[1],
+                                 scores_file=str(score_file.resolve()),
+                                 signal_csv=str(row.signal_csv), label_csv=str(row.label_csv)))
     # Candidate separation and smoothing are fixed; only the gate and class cutoff are fitted.
     print('Fitting sound threshold and class margin on validation recordings', flush=True)
     parameters, search, fit = calibrate_postprocessing(clips, tolerance=args.tolerance_ms/1000,
                                                        separation=.15, smoothing_ms=0.)
-    fit.update(source='full saved-validation recordings', recordings=coverage,
+    fit.update(source='full validation recordings' if args.interval is None else 'validation intervals', recordings=coverage,
                recording_seconds=metadata.get('recording_seconds'),
                threshold_grid=np.round(np.arange(.2, .91, .05), 2).tolist(),
                margin_grid=np.linspace(-1, 1, 201).tolist(),
@@ -99,6 +122,7 @@ def main(args):
     (out/'report.json').write_text(json.dumps(dict(
         run=str(run), checkpoint_epoch=state['epoch'], checkpoint_id=checkpoint_id(state),
         split='val', recordings=coverage, parameters=parameters,
+        intervals=args.interval,
         tolerance_ms=args.tolerance_ms, recording_seconds=metadata.get('recording_seconds'),
         feature_cache=cache.stats() if cache is not None else None,
         score_aggregation='positive Hann probability averaging, floor 0.05',
