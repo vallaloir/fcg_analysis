@@ -1,8 +1,8 @@
 # Cardiac SOTER embedding index
 
-An index of 49,098 cached windows: 40,820 from 24 training subjects and 8,278 from
-5 validation subjects. Test subjects are excluded. All referenced embeddings were
-validated; none were missing. The embedding arrays are shared separately.
+An index of 58,056 cached windows: 40,820 from 24 training subjects, 8,278 from
+5 validation subjects, and 8,958 from 5 test subjects. Test targets are for final
+evaluation only. The embedding arrays are shared separately.
 
 Download the [feature cache from Google Drive](https://drive.google.com/drive/folders/1wXpUf0JtCuu9ztsutJ9mjT_WhpCZC6ac).
 
@@ -49,3 +49,11 @@ DETR defines its own no-event class and target collation.
 
 Pass the embeddings to your projection/DETR head. No raw recordings, SOTER weights,
 or original CNN head are needed. Keep the supplied subject splits separate.
+
+Test subjects are 025, 015, 027, 030, and 038. Their windows follow prediction
+selection, including a final end-aligned window where needed; train/validation
+windows follow the regular grid. Use the supplied start positions rather than
+assuming every adjacent window is exactly 256 samples apart.
+
+This export requires the updated cache containing all 58,056 arrays. If sharing
+through the download link, ensure that copy also includes the test entries.

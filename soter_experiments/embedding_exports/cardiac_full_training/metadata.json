@@ -96,9 +96,21 @@
       "sub032",
       "sub023",
       "sub024"
+    ],
+    "test": [
+      "sub025",
+      "sub015",
+      "sub027",
+      "sub030",
+      "sub038"
     ]
   },
-  "window_count": 49098,
-  "event_row_count": 64302,
-  "test_included": false
+  "window_selection": {
+    "train": "complete regular-grid windows",
+    "val": "complete regular-grid windows",
+    "test": "prediction grid including final end-aligned window"
+  },
+  "window_count": 58056,
+  "event_row_count": 76899,
+  "test_included": true
 }
