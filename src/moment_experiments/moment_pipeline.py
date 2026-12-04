@@ -52,8 +52,32 @@ def load_model(
     upsample: bool,
     use_tpe: bool,
     hidden_dim: int,
+    window_duration: float,
+    overlap: float,
 ) -> DETRHead:
-    """TODO"""
+    """Initialises the model to be trained including the backbone and corresponding head.
+
+    PARAMS
+    ------
+    device : torch.device
+        In which device the model should be loaded
+    upsample : bool
+        Whether to upsample from patches to number of samples (for MOMENT)
+    use_tpe : bool
+        Whether to use Temporal Positional Encoding in the DETR head or not
+    hidden_dim : int
+        Number of dimensions the DETR head should receive per window element
+        (patch or sample)
+    window_duration : float
+        Seconds in a window
+    overlap : float
+        Percentage of a window overlapping with next
+
+    RETURN
+    ------
+    model : DETRHead
+        Returns the selected backbone/embedding loader with the DETR head
+    """
     moment = MOMENTPipeline.from_pretrained(
         "AutonLab/MOMENT-1-large",
         model_kwargs={"task_name": "embedding"},
@@ -68,6 +92,8 @@ def load_model(
         detr_dim=hidden_dim,
         freeze_moment=True,
         upsample=upsample,
+        window_duration=window_duration,
+        overlap=overlap,
     )
 
     model_detr = DETRHead(
@@ -79,7 +105,7 @@ def load_model(
 
 
 def get_dataset_loaders(
-    task: Task, fm_patch_size: int
+    task: Task, fm_patch_size: int, window_duration: float, overlap: float
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
     """
     Defines the data loaders for training and testing.
@@ -91,6 +117,10 @@ def get_dataset_loaders(
         especially for labels
     fm_patch_size : int
         Number of ms in a patch in the foundation model
+    window_duration : float
+        Seconds in a window
+    overlap : float
+        Percentage of a window overlapping with next
 
     RETURN
     ------
@@ -102,10 +132,12 @@ def get_dataset_loaders(
         Data loader to load the testing data
     """
     args = (
-        FOSTERCardiacConfig(fm_patch_size=fm_patch_size, window_in_s=10, overlap=0.1)
+        FOSTERCardiacConfig(
+            fm_patch_size=fm_patch_size, window_in_s=window_duration, overlap=overlap
+        )
         if task == Task.Cardiac
         else FOSTERRespiratoryConfig(
-            fm_patch_size=fm_patch_size, window_in_s=10, overlap=0.1
+            fm_patch_size=fm_patch_size, window_in_s=window_duration, overlap=overlap
         )
     )
 
@@ -208,11 +240,13 @@ def main():
     upsample: bool = False
     use_tpe: bool = False
     hidden_dim: int = 128
+    window_duration: float = 0.512
+    overlap: float = 0.5
 
     control_randomness()
 
     device = "cuda" if cuda.is_available() else "cpu"
-    model = load_model(device, upsample, use_tpe, hidden_dim)
+    model = load_model(device, upsample, use_tpe, hidden_dim, window_duration, overlap)
     # Hard-code some found limits to decide whether to run as such or load
     # batches of windows since otherwise does not fit in memory,
     # different computers may need different limits
@@ -227,9 +261,9 @@ def main():
     train_loader, val_loader, test_loader = get_dataset_loaders(
         task,
         1 if upsample else model.backbone.moment.patch_len,
+        window_duration,
+        overlap,
     )
-    window_duration = val_loader.dataset.window_in_s
-    overlap = val_loader.dataset.overlap
     ## generate_no_event_window contains the logic to know how many
     ## potential events there can be in a window
     no_event_window_labels = train_loader.dataset.generate_no_event_window()["labels"]
@@ -440,6 +474,8 @@ def main():
                     "max_events_in_window": no_event_window_labels.shape[0],
                     "n_patches_in_window": n_patches_in_window if model.use_tpe else 0,
                     "hidden_dim": hidden_dim,
+                    "window_duration": window_duration,
+                    "overlap": overlap,
                     "weights": model.state_dict(),
                 },
                 model_path,

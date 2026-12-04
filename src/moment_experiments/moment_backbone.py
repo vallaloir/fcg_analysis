@@ -5,15 +5,16 @@ import torch
 
 
 class MomentBackbone(torch.nn.Module):
-    # TODO: check moment_dim is correct
     def __init__(
         self,
-        moment_model,
+        moment_model: torch.nn.Module,
         moment_dim: int,
         detr_dim: int,
-        freeze_moment=True,
-        upsample=True,
-    ):
+        freeze_moment: bool,
+        upsample: bool,
+        window_duration: float,
+        overlap: float,
+    ) -> None:
         super().__init__()
         self.moment = moment_model
         self.moment_projection = None
@@ -22,7 +23,11 @@ class MomentBackbone(torch.nn.Module):
 
         self.freeze_moment = freeze_moment
         self.upsample = upsample
-        self.backbone_cache = ".frozen_moment_cache" if freeze_moment else None
+        self.backbone_cache = (
+            f".frozen_moment_cache_{window_duration}s_{overlap}"
+            if freeze_moment
+            else None
+        )
 
         if freeze_moment:
             for p in self.moment.parameters():
