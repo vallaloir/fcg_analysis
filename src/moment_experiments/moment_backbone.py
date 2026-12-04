@@ -7,11 +7,16 @@ import torch
 class MomentBackbone(torch.nn.Module):
     # TODO: check moment_dim is correct
     def __init__(
-        self, moment_model, moment_dim=1024, freeze_moment=True, upsample=True
+        self,
+        moment_model,
+        moment_dim: int,
+        detr_dim: int,
+        freeze_moment=True,
+        upsample=True,
     ):
         super().__init__()
         self.moment = moment_model
-        self.moment_projection = torch.nn.Linear(moment_dim, 128)
+        self.moment_projection = torch.nn.Linear(moment_dim, detr_dim)
         self.freeze_moment = freeze_moment
         self.upsample = upsample
         # TODO: model name should be a parameter to generalise the backbone

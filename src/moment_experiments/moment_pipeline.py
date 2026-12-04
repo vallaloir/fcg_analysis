@@ -43,6 +43,7 @@ def load_model(
     device: Literal["cpu", "cuda"],
     upsample: bool,
     use_tpe: bool,
+    hidden_dim: int,
 ) -> DETRHead:
     """TODO"""
     moment = MOMENTPipeline.from_pretrained(
@@ -56,6 +57,7 @@ def load_model(
     backbone_detr = MomentBackbone(
         moment_model=moment,
         moment_dim=moment_dim,
+        detr_dim=hidden_dim,
         freeze_moment=True,
         upsample=upsample,
     )
@@ -63,7 +65,7 @@ def load_model(
     if head_type == "detr":
         model_detr = DETRHead(
             backbone=backbone_detr,
-            hidden_dim=128,
+            hidden_dim=hidden_dim,
             use_tpe=use_tpe,
         )
 
@@ -128,11 +130,12 @@ def main():
     task: Task = Task.Cardiac
     upsample: bool = False
     use_tpe: bool = False
+    hidden_dim: int = 128
 
     control_randomness()
 
     device = "cuda" if cuda.is_available() else "cpu"
-    model = load_model(head_type, device, upsample, use_tpe)
+    model = load_model(head_type, device, upsample, use_tpe, hidden_dim)
     loss_fn = (
         detr_loss
         if head_type == "detr"
@@ -339,6 +342,7 @@ def main():
                     "upsample": upsample,
                     "max_events_in_window": no_event_window_labels.shape[0],
                     "n_patches_in_window": n_patches_in_window if model.use_tpe else 0,
+                    "hidden_dim": hidden_dim,
                     "weights": model.state_dict(),
                 },
                 model_path,
