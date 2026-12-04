@@ -1,5 +1,6 @@
 import os
 import random
+from collections.abc import Callable
 from datetime import datetime
 from time import time
 
@@ -10,6 +11,7 @@ from torch import (
     backends,
     cuda,
     empty,
+    load,
     manual_seed,
     nn,
     no_grad,
@@ -518,6 +520,178 @@ def main(
     )
 
 
+def _restore_saved_model(
+    model_version: str, phase: Phase, device: Device
+) -> tuple[DETRHead, DataLoader, dict]:
+    models_dir = "src/moment_experiments/saved_models/"
+    saved_model_dict = load(
+        f"{models_dir}model_{model_version}.pt", map_location=device
+    )
+    window_duration = saved_model_dict["window_duration"]
+    overlap = saved_model_dict["overlap"]
+    n_patches_in_window = saved_model_dict["n_patches_in_window"]
+    model = load_model(
+        device,
+        saved_model_dict["upsample"],
+        n_patches_in_window != 0,
+        saved_model_dict["hidden_dim"],
+        window_duration,
+        overlap,
+    )
+    patch_len = (
+        1 if saved_model_dict["upsample"] else model.backbone.backbone_model.patch_len
+    )
+    train_loader, val_loader, test_loader = get_dataset_loaders(
+        Task[saved_model_dict["task"]], patch_len, window_duration, overlap
+    )
+    match phase:
+        case Phase.Train:
+            loader = train_loader
+        case Phase.Validation:
+            loader = val_loader
+        case Phase.Test:
+            loader = test_loader
+        case _:
+            raise AttributeError(f"Impossible phase: {phase.name}")
+    model.define_parameters_dependent_on_window_size(
+        saved_model_dict["max_events_in_window"], n_patches_in_window
+    )
+    model.load_state_dict(saved_model_dict["weights"])
+    model.eval()
+    params = {
+        "model": model,
+        "device": device,
+        "max_events_in_window": saved_model_dict["max_events_in_window"],
+        "no_event_class_weight": saved_model_dict["loss_weights"]["no_event_weight"],
+        "time_weight": saved_model_dict["loss_weights"]["time_weight"],
+    }
+    return model, loader, params
+
+
+def _get_targets_and_predictions(
+    model: Callable[[dict], tuple[dict[str, tensor], dict[str, tensor]]],
+    loader: DataLoader,
+    params: dict,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    s_freq = loader.dataset.s_freq
+    window_duration = loader.dataset.window_in_s
+    overlap = loader.dataset.overlap
+    no_event_label = loader.dataset.generate_no_event_window()["labels"][0].item()
+    params["n_event_types"] = no_event_label + 1
+
+    all_pred_subjects = []
+    all_pred_events = []
+    all_pred_times = []
+    all_target_subjects = []
+    all_target_events = []
+    all_target_times = []
+    with no_grad():
+        for x, _, targets, _, subject_ids in loader:
+            first_second_per_window = (
+                np.arange(0, x.shape[1])[:, None]
+                * int((1 - overlap) * window_duration * s_freq)
+                / s_freq
+            )
+            params["x"] = x
+            params["targets"] = targets
+            params["subject_ids"] = subject_ids
+
+            outputs, _ = model(params)
+            subject_ids = np.array(subject_ids)
+            logits, time = (
+                outputs["logits"].cpu().numpy(),
+                outputs["times"].cpu().numpy(),
+            )
+
+            all_events = logits.argmax(axis=-1)
+            only_pred_events_mask = all_events != no_event_label
+            pred_events = all_events[only_pred_events_mask].flatten()
+            pred_times = (time * window_duration + first_second_per_window)[
+                only_pred_events_mask
+            ].flatten()
+            sort_preds_chronologically = np.argsort(pred_times)
+            pred_times = pred_times[sort_preds_chronologically]
+            pred_events = pred_events[sort_preds_chronologically]
+            pred_subjects = np.broadcast_to(
+                subject_ids.reshape(-1, 1, 1), all_events.shape
+            )[only_pred_events_mask].flatten()[sort_preds_chronologically]
+
+            only_target_events_mask = targets["labels"] != no_event_label
+            target_events = (
+                targets["labels"][only_target_events_mask].cpu().numpy().flatten()
+            )
+            target_times = (
+                targets["times"].cpu().numpy() * window_duration
+                + first_second_per_window
+            )[only_target_events_mask].flatten()
+            sort_targets_chronologically = np.argsort(target_times)
+            target_times = target_times[sort_targets_chronologically]
+            target_events = target_events[sort_targets_chronologically]
+            target_subjects = np.broadcast_to(
+                subject_ids.reshape(-1, 1, 1),
+                targets["labels"].shape,
+            )[only_target_events_mask].flatten()[sort_targets_chronologically]
+
+            all_pred_subjects.append(pred_subjects)
+            all_pred_events.append(pred_events)
+            all_pred_times.append(pred_times)
+            all_target_subjects.append(target_subjects)
+            all_target_events.append(target_events)
+            all_target_times.append(target_times)
+    return pd.DataFrame(
+        {
+            "participant_id": np.char.mod("sub%03d", np.concatenate(all_pred_subjects)),
+            "event": np.concatenate(all_pred_events),
+            "time_s": np.concatenate(all_pred_times),
+        }
+    ), pd.DataFrame(
+        {
+            "participant_id": np.char.mod(
+                "sub%03d", np.concatenate(all_target_subjects)
+            ),
+            "event": np.concatenate(all_target_events),
+            "time_s": np.concatenate(all_target_times),
+        }
+    )
+
+
+def evaluate(model_version: str, phase: Phase) -> None:
+    """Evaluates the required model on the selected phase.
+
+    PARAMS
+    ......
+    model_version : str
+        The timestamp and step of the model to be evaluated as in the name
+    phase : Phase
+        The phase to be evaluated
+    """
+    device = "cuda" if cuda.is_available() else "cpu"
+    model, loader, params = _restore_saved_model(model_version, phase, device)
+    upsample = model.backbone.upsample
+    hidden_dim = model.hidden_dim
+    get_outputs = (
+        _get_outputs_for_full_recording
+        if (not upsample and hidden_dim < 500) or (upsample and hidden_dim < 200)
+        else _get_full_outputs_in_batches
+    )
+
+    predictions, targets = _get_targets_and_predictions(get_outputs, loader, params)
+    task = loader.dataset.task
+    event_names = np.array(task.value)
+    predictions["event"] = event_names[predictions["event"]]
+    targets["event"] = event_names[targets["event"]]
+
+    # Evaluate the model
+    config = EvaluationConfig(task, phase)
+    results = evaluate_predictions(predictions, targets, config)
+    results_dir = f"src/moment_experiments/evaluation/model_{model_version}/"
+    os.makedirs(results_dir, exist_ok=True)
+    for df_name in results:
+        pd.DataFrame(results[df_name]).to_csv(
+            f"{results_dir}{df_name}_{phase.name.lower()}.csv", index=False
+        )
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -533,17 +707,36 @@ if __name__ == "__main__":
     parser.add_argument("--window-duration", type=float, default=10.0)
     parser.add_argument("--overlap", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--evaluate",
+        type=str,
+        choices=Phase._member_names_,
+        help=f"The phase to evaluate, one of {Phase._member_names_}",
+    )
+    parser.add_argument(
+        "--model", type=str, help="Timestamp and step of the model to evaluate"
+    )
 
     args = parser.parse_args()
 
-    main(
-        Task[args.task],
-        args.upsample,
-        args.use_tpe,
-        args.hidden_dim,
-        args.no_event_weight,
-        args.time_weight,
-        args.window_duration,
-        args.overlap,
-        args.seed,
-    )
+    choosing_evaluation = args.evaluate is not None or args.model is not None
+    if choosing_evaluation and args.evaluate is not None and args.model is not None:
+        print(f"Evaluating {args.model_type}...")
+        evaluate(args.model, Phase[args.evaluate])
+    elif choosing_evaluation:
+        raise AttributeError(
+            "Both evaluate and model should be defined to evaluate a model"
+        )
+    else:
+        print("Training...")
+        main(
+            Task[args.task],
+            args.upsample,
+            args.use_tpe,
+            args.hidden_dim,
+            args.no_event_weight,
+            args.time_weight,
+            args.window_duration,
+            args.overlap,
+            args.seed,
+        )
