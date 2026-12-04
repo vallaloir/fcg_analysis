@@ -124,23 +124,24 @@ class DETRHead(nn.Module):
         self,
         x: tensor,
         subject_ids: tensor,
+        start_window: int | None = None,
+        end_window: int | None = None,
     ) -> dict[Literal["logits", "times"], tensor]:
         if self.query_embed is None:
             raise AttributeError(
                 "Call 'define_max_number_of_events_in_window' with the correct number of potential events per window first"
             )
         # Extract embeddings from foundation model
-        features = self.backbone(x, subject_ids)
+        features = self.backbone(x, subject_ids, start_window, end_window)
 
         # Add the temporal positional encoding
         if self.use_tpe:
             features = self.pos_encoder(features)
 
         # Encode them and extract query weights
-        B, W, _ = x.shape
-        # Memory: [B * W, D, P] -> [B * W, P, D]
-        memory = features.transpose(1, 2)
-        memory = self.temporal_encoder(memory)
+        B = len(subject_ids)
+        W = int(features.shape[0] / B)
+        memory = self.temporal_encoder(features)
 
         queries = self.query_embed.weight.unsqueeze(0)
         # Query and decode each window and patch/sample, not just subjects,
@@ -271,7 +272,7 @@ def detr_loss(
 
     return {
         "loss": total_loss,
-        "loss_class": loss_class.detach(),
-        "loss_time": loss_time.detach(),
+        "loss_class": loss_class,
+        "loss_time": loss_time,
         "used_time_cost": time_cost,
     }

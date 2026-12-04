@@ -2,12 +2,23 @@ import os
 import random
 from datetime import datetime
 from time import time
-from typing import Literal
 
 import numpy as np
 import pandas as pd
 from momentfm import MOMENTPipeline
-from torch import backends, cuda, manual_seed, nn, no_grad, optim, save, utils
+from torch import (
+    backends,
+    cuda,
+    empty,
+    manual_seed,
+    nn,
+    no_grad,
+    optim,
+    save,
+    tensor,
+    utils,
+)
+from torch import device as Device
 from torch.utils.data import DataLoader
 
 from src.enums import Phase, Task
@@ -17,8 +28,6 @@ from src.foster_config import TRAIN_IDS, FOSTERCardiacConfig, FOSTERRespiratoryC
 from src.foster_dataset import FOSTERDataset
 from src.moment_experiments.detr_head import DETRHead, detr_loss
 from src.moment_experiments.moment_backbone import MomentBackbone
-
-HEAD_TYPE = Literal["detr", "dense"]
 
 
 def control_randomness(seed: int = 42) -> None:
@@ -39,8 +48,7 @@ def control_randomness(seed: int = 42) -> None:
 
 
 def load_model(
-    head_type: HEAD_TYPE,
-    device: Literal["cpu", "cuda"],
+    device: Device,
     upsample: bool,
     use_tpe: bool,
     hidden_dim: int,
@@ -62,16 +70,10 @@ def load_model(
         upsample=upsample,
     )
 
-    if head_type == "detr":
-        model_detr = DETRHead(
-            backbone=backbone_detr,
-            hidden_dim=hidden_dim,
-            use_tpe=use_tpe,
-        )
-
-        model = model_detr.to(device)
-    else:
-        raise NotImplementedError("Dense head is not implemented yet")
+    model_detr = DETRHead(
+        backbone=backbone_detr, hidden_dim=hidden_dim, use_tpe=use_tpe
+    )
+    model = model_detr.to(device)
 
     return model
 
@@ -124,9 +126,84 @@ def get_dataset_loaders(
     return train_loader, val_loader, test_loader
 
 
+def _get_outputs_for_full_recording(
+    params: dict, is_training: bool = False
+) -> dict[str, tensor]:
+    model = params["model"]
+    device = params["device"]
+    x = params["x"]
+    targets = params["targets"]
+    subject_ids = params["subject_ids"]
+    n_event_types = params["n_event_types"]
+    no_event_class_weight = params["no_event_class_weight"]
+    time_weight = params["time_weight"]
+
+    x = x.to(device)
+    outputs = model(x, subject_ids)
+    loss = detr_loss(
+        outputs, targets, n_event_types - 1, no_event_class_weight, time_weight
+    )
+    if is_training:
+        loss["loss"].backward()
+    return outputs, loss
+
+
+def _get_full_outputs_in_batches(
+    params, is_training: bool = False
+) -> dict[str, tensor]:
+    model = params["model"]
+    device = params["device"]
+    x = params["x"]
+    targets = params["targets"]
+    subject_ids = params["subject_ids"]
+    max_events_in_window = params["max_events_in_window"]
+    n_event_types = params["n_event_types"]
+    no_event_class_weight = params["no_event_class_weight"]
+    time_weight = params["time_weight"]
+    B, W, S = x.shape
+    final_logits = empty(
+        (B, W, max_events_in_window, n_event_types), dtype=float, device=device
+    )
+    final_times = empty((B, W, max_events_in_window), dtype=float, device=device)
+
+    # This function is only called when there is only one subject and there
+    # are still too many windows to be able to process the full recording.
+    # Therefore, no considerations for the possibility that recording for one
+    # subject ends and overlaps with beginning of next subject are implemented
+    batch_size = 500
+    # x should be in CPU when reaching this step
+    window_loader = DataLoader(
+        x.reshape(B * W, S), batch_size, shuffle=False, pin_memory=True
+    )
+    n_batches = len(window_loader)
+    for batch_idx, x_batch in enumerate(window_loader):
+        start_idx = batch_idx * batch_size
+        end_idx = min((batch_idx + 1) * batch_size, W)
+        outputs = model(x_batch.unsqueeze(0), subject_ids, start_idx, end_idx)
+        final_logits[0, start_idx:end_idx] = outputs["logits"]
+        final_times[0, start_idx:end_idx] = outputs["times"]
+
+        # Apply micro-batch loss to make it equivalent to full recording training
+        # by scaling the loss according to the number of batches and
+        # resetting gradients only after every batch
+        loss = detr_loss(
+            outputs,
+            targets[:, start_idx:end_idx],
+            n_event_types - 1,
+            no_event_class_weight,
+            time_weight,
+        )
+        for key in loss:
+            loss[key] /= n_batches
+        if is_training:
+            loss["loss"].backward()
+
+    # Full output and average subject losses
+    return {"logits": final_logits, "times": final_times}, loss
+
+
 def main():
     # Variables to be converted to arguments
-    head_type: HEAD_TYPE = "detr"
     task: Task = Task.Cardiac
     upsample: bool = False
     use_tpe: bool = False
@@ -135,12 +212,14 @@ def main():
     control_randomness()
 
     device = "cuda" if cuda.is_available() else "cpu"
-    model = load_model(head_type, device, upsample, use_tpe, hidden_dim)
-    loss_fn = (
-        detr_loss
-        if head_type == "detr"
-        else NotImplementedError("Loss for dense model not implemented")
-        # else lambda args: focal_loss(*args, alpha=[0.05, 0.475, 0.475], gamma=2.0)
+    model = load_model(device, upsample, use_tpe, hidden_dim)
+    # Hard-code some found limits to decide whether to run as such or load
+    # batches of windows since otherwise does not fit in memory,
+    # different computers may need different limits
+    get_outputs = (
+        _get_outputs_for_full_recording
+        if (not upsample and hidden_dim < 500) or (upsample and hidden_dim < 200)
+        else _get_full_outputs_in_batches
     )
 
     # Initialise data loaders to be able to complete
@@ -192,26 +271,36 @@ def main():
         model.train(True)
         train_loss = 0
         for x, x_lengths, targets, target_lengths, subject_ids in train_loader:
-            x = x.to(device)
             targets = targets.to(device)
 
+            # Reset the gradients for each batch
             optimizer.zero_grad()
 
-            outputs = model(x, subject_ids)
-            loss = loss_fn(outputs, targets, no_event_label)
-            n_events_in_subject = (targets["labels"] != no_event_label).sum().item()
-            if head_type == "detr":
-                train_time_cost[step, TRAIN_IDS.index(subject_ids[0])] = loss[
-                    "used_time_cost"
-                ]
-                loss = loss["loss"]
-
-            loss.backward()
+            # Assumes no-event label is last label!
+            outputs, loss = get_outputs(
+                {
+                    "model": model,
+                    "device": device,
+                    "x": x,
+                    "targets": targets,
+                    "subject_ids": subject_ids,
+                    "max_events_in_window": no_event_window_labels.shape[0],
+                    "n_event_types": no_event_label + 1,
+                    "no_event_class_weight": no_event_class_weight,
+                    "time_weight": time_weight,
+                },
+                is_training=True,
+            )
+            subject_loss = loss["loss"].detach().item()
             # Add a default heavy subject loss if it could not be calculated
             train_loss += (
-                loss.item() if ~np.isnan(loss.item()) else DEFAULT_SUBJECT_LOSS
+                subject_loss if ~np.isnan(subject_loss) else DEFAULT_SUBJECT_LOSS
             )
+            train_time_cost[step, TRAIN_IDS.index(subject_ids[0])] = loss[
+                "used_time_cost"
+            ]
 
+            # Update the gradients only after the micro-batches or the full batch
             grad = nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             # print("Gradient norm:", grad.item())
             optimizer.step()
@@ -229,15 +318,23 @@ def main():
         val_loss = 0
         with no_grad():
             for x, x_lengths, targets, target_lengths, subject_ids in val_loader:
-                x = x.to(device)
                 targets = targets.to(device)
-                outputs = model(x, subject_ids)
-                loss = loss_fn(outputs, targets, no_event_label)
-                n_events_in_subject = (targets["labels"] != no_event_label).sum().item()
-                if head_type == "detr":
-                    loss = loss["loss"]
+                outputs, loss = get_outputs(
+                    {
+                        "model": model,
+                        "device": device,
+                        "x": x,
+                        "targets": targets,
+                        "subject_ids": subject_ids,
+                        "max_events_in_window": no_event_window_labels.shape[0],
+                        "n_event_types": no_event_label + 1,
+                        "no_event_class_weight": no_event_class_weight,
+                        "time_weight": time_weight,
+                    }
+                )
+                subject_loss = loss["loss"].detach().item()
                 val_loss += (
-                    loss.item() if ~np.isnan(loss.item()) else DEFAULT_SUBJECT_LOSS
+                    subject_loss if ~np.isnan(subject_loss) else DEFAULT_SUBJECT_LOSS
                 )
 
                 # Extract predictions and targets for evaluation
@@ -338,7 +435,7 @@ def main():
             save(
                 {
                     "backbone": "moment",
-                    "head": head_type,
+                    "head": "detr",
                     "upsample": upsample,
                     "max_events_in_window": no_event_window_labels.shape[0],
                     "n_patches_in_window": n_patches_in_window if model.use_tpe else 0,

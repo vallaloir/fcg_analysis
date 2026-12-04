@@ -16,22 +16,25 @@ class MomentBackbone(torch.nn.Module):
     ):
         super().__init__()
         self.moment = moment_model
-        self.moment_projection = torch.nn.Linear(moment_dim, detr_dim)
+        self.moment_projection = None
+        if moment_dim != detr_dim:
+            self.moment_projection = torch.nn.Linear(moment_dim, detr_dim)
+
         self.freeze_moment = freeze_moment
         self.upsample = upsample
-        # TODO: model name should be a parameter to generalise the backbone
-        model_name = "moment"
-        self.backbone_cache = (
-            f".frozen_{model_name}_cache_{'upsampled' if upsample else 'original'}"
-            if freeze_moment
-            else None
-        )
+        self.backbone_cache = ".frozen_moment_cache" if freeze_moment else None
 
         if freeze_moment:
             for p in self.moment.parameters():
                 p.requires_grad = False
 
-    def forward(self, x, subject_ids):
+    def forward(
+        self,
+        x: torch.tensor,
+        subject_ids: torch.tensor,
+        start_window: int | None = None,
+        end_window: int | None = None,
+    ) -> torch.tensor:
         # Load embeddings from cache if available
         if self.freeze_moment:
             # DEBUG: print("Checking foundation model embeddings from cache...")
@@ -105,20 +108,29 @@ class MomentBackbone(torch.nn.Module):
             # P=patches used by the model, e.g. 8-sample patches for MOMENT, D=moment_dim
             h_moment = moment_out.embeddings
 
-        # Transpose to get patches at the end to be interpolated to # samples
-        # and use as batch the combination of batch and window for rest of pipeline
-        h_moment = self.moment_projection(h_moment).transpose(2, 3)
-        B, W, D, P = h_moment.shape
-        h_moment = h_moment.reshape(B * W, D, P)
+        if start_window is not None:
+            h_moment = h_moment[:, start_window:end_window]
+        if self.backbone_projection is not None:
+            h_moment = self.moment_projection(h_moment)
 
         # Upsample to original sample resolution
         if self.upsample:
+            # Transpose to get patches at the end to be interpolated to # samples
+            B, W, P, D = h_moment.shape
+            n_samples = x.shape[-1]
+            h_moment = h_moment.transpose(2, 3).reshape(B * W, D, P)
             h_moment = torch.nn.functional.interpolate(
                 h_moment,
-                size=x.shape[-1],
+                size=n_samples,
                 mode="linear",
                 align_corners=False,
             )
+            # Undo the transposition
+            h_moment = h_moment.reshape(B, W, D, n_samples).transpose(2, 3)
+
+        # Use as batch the combination of batch and window for rest of pipeline
+        B, W, P, D = h_moment.shape
+        h_moment = h_moment.reshape(B * W, P, D)
 
         return h_moment
 
