@@ -4,33 +4,34 @@ import os
 import torch
 
 
-class MomentBackbone(torch.nn.Module):
+class Backbone(torch.nn.Module):
     def __init__(
         self,
-        moment_model: torch.nn.Module,
-        moment_dim: int,
+        backbone_model: torch.nn.Module,
+        output_dim: int,
         detr_dim: int,
-        freeze_moment: bool,
+        freeze: bool,
         upsample: bool,
         window_duration: float,
         overlap: float,
     ) -> None:
         super().__init__()
-        self.moment = moment_model
-        self.moment_projection = None
-        if moment_dim != detr_dim:
-            self.moment_projection = torch.nn.Linear(moment_dim, detr_dim)
-
-        self.freeze_moment = freeze_moment
+        self.backbone_model = backbone_model
+        # Most of the following parameters are only for MOMENT, SOTER only loads the embeddings
+        self.backbone_projection = None
+        if output_dim != detr_dim:
+            self.backbone_projection = torch.nn.Linear(output_dim, detr_dim)
+        self.freeze = freeze
         self.upsample = upsample
+        self.model_name = model_name
         self.backbone_cache = (
-            f".frozen_moment_cache_{window_duration}s_{overlap}"
-            if freeze_moment
+            f".frozen_{model_name}_cache_{window_duration}s_{overlap}"
+            if freeze
             else None
         )
 
-        if freeze_moment:
-            for p in self.moment.parameters():
+        if freeze and self.backbone_model is not None:
+            for p in self.backbone_model.parameters():
                 p.requires_grad = False
 
     def forward(
@@ -41,12 +42,12 @@ class MomentBackbone(torch.nn.Module):
         end_window: int | None = None,
     ) -> torch.tensor:
         # Load embeddings from cache if available
-        if self.freeze_moment:
+        if self.freeze:
             # DEBUG: print("Checking foundation model embeddings from cache...")
             if self.backbone_cache and not os.path.exists(self.backbone_cache):
                 # DEBUG: print("Foundation model cache directory created...")
                 os.mkdir(self.backbone_cache)
-            h_moment_cached_list = []
+            h_cached_list = []
             missing_subject_idxs = []
             cached_idxs = []
             for i, subject_id in enumerate(subject_ids):
@@ -56,12 +57,12 @@ class MomentBackbone(torch.nn.Module):
                 if os.path.exists(subject_file_path):
                     # Allow to load them without GPU also if needed
                     if torch.cuda.is_available():
-                        subject_moment = torch.load(subject_file_path)
+                        subject_h_cache = torch.load(subject_file_path)
                     else:
-                        subject_moment = torch.load(
+                        subject_h_cache = torch.load(
                             subject_file_path, map_location=torch.device("cpu")
                         )
-                    h_moment_cached_list.append(subject_moment)
+                    h_cached_list.append(subject_h_cache)
                     cached_idxs.append(i)
                 else:
                     missing_subject_idxs.append(i)
@@ -72,77 +73,75 @@ class MomentBackbone(torch.nn.Module):
                 #     f"Running foundation model for subjects: {missing_subject_ids}..."
                 # )
                 with torch.no_grad():
-                    moment_out = self.moment.embed(
+                    out = self.backbone_model.embed(
                         x_enc=x[missing_subject_idxs], reduction="none"
                     )
 
-                h_moment = moment_out.embeddings  # [B, W, P, D]
+                h = out.embeddings  # [B, W, P, D]
                 # Combine both cached and calculated to build the batch if needed
                 if len(missing_subject_idxs) < len(subject_ids):
                     # DEBUG: print("Combining cached and run embeddings...")
-                    h_moment_list = []
+                    h_list = []
                     for i, subject_id in enumerate(subject_ids):
                         if i in missing_subject_idxs:
-                            subject_h_moment = h_moment[missing_subject_idxs.index(i)]
-                            h_moment_list.append(subject_h_moment)
+                            h_for_subject = h[missing_subject_idxs.index(i)]
+                            h_list.append(h_for_subject)
                             torch.save(
-                                subject_h_moment,
+                                h_for_subject,
                                 os.path.join(self.backbone_cache, f"{subject_id}.pt"),
                             )
                         else:
-                            h_moment_list.append(
-                                h_moment_cached_list[cached_idxs.index(i)]
-                            )
+                            h_list.append(h_cached_list[cached_idxs.index(i)])
             else:
-                h_moment_list = h_moment_cached_list
+                h_list = h_cached_list
 
             if len(missing_subject_idxs) != len(subject_ids):
-                h_moment = torch.stack(h_moment_list)
+                h = torch.stack(h_list)
             else:
                 # DEBUG: print("Caching all the embeddings in the batch...")
                 for i, subject_id in enumerate(subject_ids):
                     torch.save(
-                        h_moment[i],
+                        h[i],
                         os.path.join(self.backbone_cache, f"{subject_id}.pt"),
                     )
             # DEBUG: print("Raw embeddings obtained!")
         else:
             # DEBUG: print("Calculating embeddings from foundation model...")
-            moment_out = self.moment.embed(x_enc=x, reduction="none")
-            # [B, W, P, D] where
+            out = self.backbone_model.embed(x_enc=x, reduction="none")
+            # [B, W, P, D], where
             # P=patches used by the model, e.g. 8-sample patches for MOMENT, D=moment_dim
-            h_moment = moment_out.embeddings
+            h = out.embeddings
 
         if start_window is not None:
-            h_moment = h_moment[:, start_window:end_window]
+            h = h[:, start_window:end_window]
         if self.backbone_projection is not None:
-            h_moment = self.moment_projection(h_moment)
+            h = self.backbone_projection(h)
 
         # Upsample to original sample resolution
         if self.upsample:
             # Transpose to get patches at the end to be interpolated to # samples
-            B, W, P, D = h_moment.shape
+            B, W, P, D = h.shape
             n_samples = x.shape[-1]
-            h_moment = h_moment.transpose(2, 3).reshape(B * W, D, P)
-            h_moment = torch.nn.functional.interpolate(
-                h_moment,
+            h = h.transpose(2, 3).reshape(B * W, D, P)
+            h = torch.nn.functional.interpolate(
+                h,
                 size=n_samples,
                 mode="linear",
                 align_corners=False,
             )
             # Undo the transposition
-            h_moment = h_moment.reshape(B, W, D, n_samples).transpose(2, 3)
+            h = h.reshape(B, W, D, n_samples).transpose(2, 3)
 
         # Use as batch the combination of batch and window for rest of pipeline
-        B, W, P, D = h_moment.shape
-        h_moment = h_moment.reshape(B * W, P, D)
+        B, W, P, D = h.shape
+        h = h.reshape(B * W, P, D)
 
-        return h_moment
+        return h
 
     def train(self, mode=True):
         super().train(mode)
 
-        if self.freeze_moment:
-            self.moment.eval()
+        if self.freeze and self.backbone_model is not None:  # i.e. MOMENT only
+            self.backbone_model.eval()
 
         return self
