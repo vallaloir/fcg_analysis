@@ -23,13 +23,13 @@ from torch import (
 from torch import device as Device
 from torch.utils.data import DataLoader
 
+from src.detr.backbone import Backbone
+from src.detr.detr_head import DETRHead, detr_loss
 from src.enums import Phase, Task
 from src.evaluation_config import EvaluationConfig
 from src.event_evaluation import evaluate_predictions
 from src.foster_config import TRAIN_IDS, FOSTERCardiacConfig, FOSTERRespiratoryConfig
 from src.foster_dataset import FOSTERDataset
-from src.moment_experiments.detr_head import DETRHead, detr_loss
-from src.moment_experiments.moment_backbone import MomentBackbone
 
 
 def control_randomness(seed: int = 42) -> None:
@@ -80,19 +80,19 @@ def load_model(
     model : DETRHead
         Returns the selected backbone/embedding loader with the DETR head
     """
-    moment = MOMENTPipeline.from_pretrained(
+    backbone = MOMENTPipeline.from_pretrained(
         "AutonLab/MOMENT-1-large",
         model_kwargs={"task_name": "embedding"},
     )
-    moment.init()
-    moment_dim = moment.config.d_model
+    backbone.init()
+    output_dim = backbone.config.d_model
 
     # Shared backbone for DETR
-    backbone_detr = MomentBackbone(
-        moment_model=moment,
-        moment_dim=moment_dim,
+    backbone_detr = Backbone(
+        backbone_model=backbone,
+        output_dim=output_dim,
         detr_dim=hidden_dim,
-        freeze_moment=True,
+        freeze=True,
         upsample=upsample,
         window_duration=window_duration,
         overlap=overlap,
@@ -282,7 +282,7 @@ def main(
     # the initialisation of the model before defining the optimiser
     train_loader, val_loader, test_loader = get_dataset_loaders(
         task,
-        1 if upsample else model.backbone.moment.patch_len,
+        1 if upsample else model.backbone.backbone_model.patch_len,
         window_duration,
         overlap,
     )
@@ -308,7 +308,7 @@ def main(
         optimizer, mode="min", factor=0.5, patience=8, threshold=0.001, min_lr=1e-6
     )
 
-    models_dir = "src/moment_experiments/saved_models/"
+    models_dir = f"saved_models/experiments/detr/"
     os.makedirs(models_dir, exist_ok=True)
     n_steps = 20
     train_losses = np.zeros((n_steps,))
@@ -523,7 +523,7 @@ def main(
 def _restore_saved_model(
     model_version: str, phase: Phase, device: Device
 ) -> tuple[DETRHead, DataLoader, dict]:
-    models_dir = "src/moment_experiments/saved_models/"
+    models_dir = f"saved_models/experiments/detr/"
     saved_model_dict = load(
         f"{models_dir}model_{model_version}.pt", map_location=device
     )
@@ -684,7 +684,7 @@ def evaluate(model_version: str, phase: Phase) -> None:
     # Evaluate the model
     config = EvaluationConfig(task, phase)
     results = evaluate_predictions(predictions, targets, config)
-    results_dir = f"src/moment_experiments/evaluation/model_{model_version}/"
+    results_dir = f"evaluation_results/experiments/detr/model_{model_version}/"
     os.makedirs(results_dir, exist_ok=True)
     for df_name in results:
         pd.DataFrame(results[df_name]).to_csv(
@@ -728,7 +728,7 @@ if __name__ == "__main__":
             "Both evaluate and model should be defined to evaluate a model"
         )
     else:
-        print("Training...")
+        print("Training with DETR...")
         main(
             Task[args.task],
             args.upsample,
