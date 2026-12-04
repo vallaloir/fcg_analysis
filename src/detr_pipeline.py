@@ -2,6 +2,7 @@ import os
 import random
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from time import time
 from typing import get_args
 
@@ -11,6 +12,7 @@ from torch import (
     backends,
     cuda,
     empty,
+    from_numpy,
     load,
     manual_seed,
     nn,
@@ -208,21 +210,46 @@ def _get_full_outputs_in_batches(
         (B, W, max_events_in_window, n_event_types), dtype=float, device=device
     )
     final_times = empty((B, W, max_events_in_window), dtype=float, device=device)
+    x = x.reshape(B * W, S)
 
     # This function is only called when there is only one subject and there
     # are still too many windows to be able to process the full recording.
     # Therefore, no considerations for the possibility that recording for one
     # subject ends and overlaps with beginning of next subject are implemented
     batch_size = 500
+    if model.backbone.model_name == "soter":
+        # Setup all the necessary files
+        export = Path("soter_experiments/embedding_exports/cardiac_full_training")
+        cache = Path(".soter_cache/feature_cache/")
+        # Ensure all the windows are sorted by start time
+        # (and also by participant ID to avoid mistakes)
+        windows = pd.read_csv(export / "windows.csv").sort_values(
+            ["participant_id", "start_sample"]
+        )
+        # Load all SOTER embeddings for the subject at once and use it as x
+        # since backbone is None intentionally
+        subjects = [f"sub{subject:03}" for subject in subject_ids]
+        subject_rows = windows.loc[np.isin(windows.participant_id, subjects)]
+        windows = [[] for _ in subject_ids]
+        for _, row in subject_rows.iterrows():
+            windows[subjects.index(row.participant_id)].append(
+                np.load(cache / row.embedding_file, allow_pickle=False).astype(
+                    np.float32
+                )
+            )
+        x = from_numpy(np.concatenate([windows]))
+        B, W, P, D = x.shape
+        x = x.reshape(B * W, P, D)
+
     # x should be in CPU when reaching this step
-    window_loader = DataLoader(
-        x.reshape(B * W, S), batch_size, shuffle=False, pin_memory=True
-    )
+    window_loader = DataLoader(x, batch_size, shuffle=False, pin_memory=True)
     n_batches = len(window_loader)
     for batch_idx, x_batch in enumerate(window_loader):
         start_idx = batch_idx * batch_size
         end_idx = min((batch_idx + 1) * batch_size, W)
-        outputs = model(x_batch.unsqueeze(0), subject_ids, start_idx, end_idx)
+        outputs = model(
+            x_batch.unsqueeze(0).to(device), subject_ids, start_idx, end_idx
+        )
         final_logits[0, start_idx:end_idx] = outputs["logits"]
         final_times[0, start_idx:end_idx] = outputs["times"]
 
@@ -294,7 +321,8 @@ def main(
     # different computers may need different limits
     get_outputs = (
         _get_outputs_for_full_recording
-        if (not upsample and hidden_dim < 500) or (upsample and hidden_dim < 200)
+        if model_type != "soter"
+        and ((not upsample and hidden_dim < 500) or (upsample and hidden_dim < 200))
         else _get_full_outputs_in_batches
     )
 
@@ -303,7 +331,7 @@ def main(
     train_loader, val_loader, test_loader = get_dataset_loaders(
         task,
         1
-        if upsample or model.backbone.model_name != "moment"
+        if upsample or model.backbone.model_name == "soter"
         else model.backbone.backbone_model.patch_len,
         window_duration,
         overlap,
@@ -565,7 +593,9 @@ def _restore_saved_model(
         overlap,
     )
     patch_len = (
-        1 if saved_model_dict["upsample"] else model.backbone.backbone_model.patch_len
+        1
+        if saved_model_dict["upsample"] or model_type == "soter"
+        else model.backbone.backbone_model.patch_len
     )
     train_loader, val_loader, test_loader = get_dataset_loaders(
         Task[saved_model_dict["task"]], patch_len, window_duration, overlap
