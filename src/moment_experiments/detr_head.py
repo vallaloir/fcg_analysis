@@ -1,17 +1,65 @@
+from math import log
+from typing import Literal
+
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from torch import as_tensor, cdist, gather, nn, no_grad, ones, tensor
+from tensordict import TensorDict
+from torch import (
+    arange,
+    as_tensor,
+    cdist,
+    cos,
+    exp,
+    gather,
+    is_grad_enabled,
+    nn,
+    no_grad,
+    ones,
+    sin,
+    tensor,
+    zeros,
+)
+
+from src.moment_experiments.moment_backbone import MomentBackbone
+
+
+class TemporalPositionalEncoding(nn.Module):
+    def __init__(self, hidden_dim: int, max_patches: int) -> None:
+        super().__init__()
+
+        position = arange(max_patches).unsqueeze(1)
+
+        div_term = exp(arange(0, hidden_dim, 2) * (-log(10000.0) / hidden_dim))
+
+        pe = zeros(max_patches, hidden_dim)
+        pe[:, 0::2] = sin(position * div_term)
+        pe[:, 1::2] = cos(position * div_term[: pe[:, 1::2].shape[1]])
+        # [1, D, max_patches]
+        pe = pe.unsqueeze(0)
+
+        self.register_buffer("pe", pe)
+
+    def forward(self, x: tensor) -> tensor:
+        """
+        x: [B * W, D, P]
+        output: [B * W, D, P]
+        """
+        P = x.shape[-1]
+        self.pe = self.pe.to(x.device)
+
+        return x + self.pe[:, :, :P]
 
 
 class DETRHead(nn.Module):
     def __init__(
         self,
-        backbone,
-        hidden_dim,
-        n_event_types=2,
-        n_decoder_layers=3,
-        n_heads=8,
-    ):
+        backbone: MomentBackbone,
+        hidden_dim: int,
+        n_event_types: int = 2,
+        n_decoder_layers: int = 3,
+        n_heads: int = 8,
+        use_tpe: bool = False,
+    ) -> None:
         super().__init__()
         self.backbone = backbone
 
@@ -46,28 +94,47 @@ class DETRHead(nn.Module):
 
         # Do not initialise until the maximum number of events in a window is provided
         self.hidden_dim = hidden_dim
+        self.use_tpe = use_tpe
         self.query_embed = None
+        self.pos_encoder = None
 
-    def define_max_number_of_events_in_window(self, n_events_in_window: int) -> None:
+    def define_parameters_dependent_on_window_size(
+        self, n_events_in_window: int, n_patches_per_window: int
+    ) -> None:
         """Defines the necessary elements dependent on the number of
-        potential events in a window.
+        potential events in a window and its size.
 
         PARAMS
         ------
         n_events_in_window : int
             Maximum number of events in the window, it becomes
             the number of queries
+        n_patches_per_window : int
+            Number of patches in a window for the temporal positional encoding
         """
         self.n_events_in_window = n_events_in_window
         self.query_embed = nn.Embedding(n_events_in_window, self.hidden_dim)
+        if self.use_tpe:
+            self.pos_encoder = TemporalPositionalEncoding(
+                hidden_dim=self.hidden_dim,
+                max_patches=n_patches_per_window,
+            )
 
-    def forward(self, x, subject_ids):
+    def forward(
+        self,
+        x: tensor,
+        subject_ids: tensor,
+    ) -> dict[Literal["logits", "times"], tensor]:
         if self.query_embed is None:
             raise AttributeError(
                 "Call 'define_max_number_of_events_in_window' with the correct number of potential events per window first"
             )
         # Extract embeddings from foundation model
         features = self.backbone(x, subject_ids)
+
+        # Add the temporal positional encoding
+        if self.use_tpe:
+            features = self.pos_encoder(features)
 
         # Encode them and extract query weights
         B, W, _ = x.shape
@@ -96,11 +163,11 @@ class DETRHead(nn.Module):
 
 @no_grad()
 def hungarian_match(
-    outputs,
-    targets,
-    cost_class=1.0,
-    cost_time=5.0,
-):
+    outputs: dict[Literal["logits", "times"], tensor],
+    targets: TensorDict[Literal["labels", "times"], tensor],
+    cost_class: float = 1.0,
+    cost_time: float = 5.0,
+) -> tensor:
 
     logits = outputs["logits"]
     times = outputs["times"]
@@ -142,12 +209,12 @@ def hungarian_match(
 
 
 def detr_loss(
-    outputs: tensor,
-    targets: tensor,
+    outputs: dict[Literal["logits", "times"], tensor],
+    targets: TensorDict[Literal["labels", "times"], tensor],
     no_event_label: int,
-    no_event_weight=0.2,
-    time_weight=5.0,
-):
+    no_event_weight: float,
+    time_weight: float,
+) -> dict[Literal["loss", "loss_class", "loss_time", "used_time_cost"], tensor]:
     logits = outputs["logits"]
     times = outputs["times"]
 

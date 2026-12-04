@@ -39,7 +39,10 @@ def control_randomness(seed: int = 42) -> None:
 
 
 def load_model(
-    head_type: HEAD_TYPE, device: Literal["cpu", "cuda"], upsample: bool
+    head_type: HEAD_TYPE,
+    device: Literal["cpu", "cuda"],
+    upsample: bool,
+    use_tpe: bool,
 ) -> DETRHead:
     """TODO"""
     moment = MOMENTPipeline.from_pretrained(
@@ -61,6 +64,7 @@ def load_model(
         model_detr = DETRHead(
             backbone=backbone_detr,
             hidden_dim=128,
+            use_tpe=use_tpe,
         )
 
         model = model_detr.to(device)
@@ -123,11 +127,12 @@ def main():
     head_type: HEAD_TYPE = "detr"
     task: Task = Task.Cardiac
     upsample: bool = False
+    use_tpe: bool = False
 
     control_randomness()
 
     device = "cuda" if cuda.is_available() else "cpu"
-    model = load_model(head_type, device, upsample)
+    model = load_model(head_type, device, upsample, use_tpe)
     loss_fn = (
         detr_loss
         if head_type == "detr"
@@ -146,7 +151,14 @@ def main():
     ## generate_no_event_window contains the logic to know how many
     ## potential events there can be in a window
     no_event_window_labels = train_loader.dataset.generate_no_event_window()["labels"]
-    model.define_max_number_of_events_in_window(no_event_window_labels.shape[0])
+    n_patches_in_window = round(
+        window_duration
+        * train_loader.dataset.s_freq
+        / train_loader.dataset.fm_patch_size
+    )
+    model.define_parameters_dependent_on_window_size(
+        no_event_window_labels.shape[0], n_patches_in_window
+    )
     no_event_label = no_event_window_labels[0].item()
 
     optimizer = optim.AdamW(
@@ -326,6 +338,7 @@ def main():
                     "head": head_type,
                     "upsample": upsample,
                     "max_events_in_window": no_event_window_labels.shape[0],
+                    "n_patches_in_window": n_patches_in_window if model.use_tpe else 0,
                     "weights": model.state_dict(),
                 },
                 model_path,
