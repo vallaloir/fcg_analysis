@@ -234,16 +234,36 @@ def _get_full_outputs_in_batches(
     return {"logits": final_logits, "times": final_times}, loss
 
 
-def main():
-    # Variables to be converted to arguments
-    task: Task = Task.Cardiac
-    upsample: bool = False
-    use_tpe: bool = False
-    hidden_dim: int = 128
-    window_duration: float = 0.512
-    overlap: float = 0.5
+def main(
+    task: Task,
+    upsample: bool,
+    use_tpe: bool,
+    hidden_dim: int,
+    no_event_class_weight: float,
+    time_weight: float,
+    window_duration: float,
+    overlap: float,
+    seed: int,
+) -> None:
+    """Trains the selected model with the defined head for the specified task.
 
-    control_randomness()
+    PARAMS
+    ------
+    task : Task
+        The task the model should be trained for
+    upsample : bool
+        Whether to upsample from patches to number of samples (for MOMENT)
+    use_tpe : bool
+        Whether to use Temporal Positional Encoding in the DETR head or not
+    hidden_dim : int
+        Number of dimensions the DETR head should receive per window element
+        (patch or sample)
+    window_duration : float
+        Seconds in a window
+    overlap : float
+        Percentage of a window overlapping with next
+    """
+    control_randomness(seed)
 
     device = "cuda" if cuda.is_available() else "cpu"
     model = load_model(device, upsample, use_tpe, hidden_dim, window_duration, overlap)
@@ -470,12 +490,17 @@ def main():
                 {
                     "backbone": "moment",
                     "head": "detr",
+                    "task": task.name,
                     "upsample": upsample,
                     "max_events_in_window": no_event_window_labels.shape[0],
                     "n_patches_in_window": n_patches_in_window if model.use_tpe else 0,
                     "hidden_dim": hidden_dim,
                     "window_duration": window_duration,
                     "overlap": overlap,
+                    "loss_weights": {  # Mostly just to store the trial info
+                        "no_event_weight": no_event_class_weight,
+                        "time_weight": time_weight,
+                    },
                     "weights": model.state_dict(),
                 },
                 model_path,
@@ -494,4 +519,31 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--task", type=str, choices=Task._member_names_, default="Cardiac"
+    )
+    parser.add_argument("--upsample", action="store_true")
+    parser.add_argument("--use-tpe", action="store_true")
+    parser.add_argument("--hidden-dim", type=int, default=128)
+    parser.add_argument("--no-event-weight", type=float, default=1.0)
+    parser.add_argument("--time-weight", type=float, default=5.0)
+    parser.add_argument("--window-duration", type=float, default=10.0)
+    parser.add_argument("--overlap", type=float, default=0.1)
+    parser.add_argument("--seed", type=int, default=42)
+
+    args = parser.parse_args()
+
+    main(
+        Task[args.task],
+        args.upsample,
+        args.use_tpe,
+        args.hidden_dim,
+        args.no_event_weight,
+        args.time_weight,
+        args.window_duration,
+        args.overlap,
+        args.seed,
+    )
