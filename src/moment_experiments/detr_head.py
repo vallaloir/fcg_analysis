@@ -161,7 +161,28 @@ def detr_loss(
     # Obtain the matched classes and times,
     # concatenating along batch and window dimensions for the latter
     class_targets = gather(targets["labels"].to(device), -1, indices)
-    is_not_no_event = class_targets != no_event_label
+    is_not_no_event = (logits.argmax(-1) != no_event_label) & (
+        class_targets != no_event_label
+    )
+
+    # Favour finding at least some correct match to train the temporal head.
+    # Similar thinking as adaptive learning rate for this specific loss to
+    # allow detection of more events and improving detection. Therefore, do
+    # NOT use in validation or testing
+    time_cost = 5.0  # Forgotten time_weight in the above indices after starting to test so use same default
+    while not is_not_no_event.any() and time_cost >= 1 and is_grad_enabled():
+        time_cost -= 1
+        # Apply the Hungarian algorithm to find which event
+        # corresponds to which output within each window
+        indices = hungarian_match(outputs, targets, cost_time=time_cost)
+
+        # Obtain the matched classes and times,
+        # concatenating along batch and window dimensions for the latter
+        class_targets = gather(targets["labels"].to(device), -1, indices)
+        is_not_no_event = (logits.argmax(-1) != no_event_label) & (
+            class_targets != no_event_label
+        )
+
     true_times = (
         gather(targets["times"], -1, indices)[is_not_no_event].to(device).flatten()
     )
@@ -185,4 +206,5 @@ def detr_loss(
         "loss": total_loss,
         "loss_class": loss_class.detach(),
         "loss_time": loss_time.detach(),
+        "used_time_cost": time_cost,
     }

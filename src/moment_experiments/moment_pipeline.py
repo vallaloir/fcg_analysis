@@ -11,7 +11,7 @@ from torch import backends, cuda, manual_seed, nn, no_grad, optim, save, utils
 from torch.utils.data import DataLoader
 
 from src.enums import Phase, Task
-from src.foster_config import FOSTERCardiacConfig, FOSTERRespiratoryConfig
+from src.foster_config import TRAIN_IDS, FOSTERCardiacConfig, FOSTERRespiratoryConfig
 from src.foster_dataset import FOSTERDataset
 from src.moment_experiments.detr_head import DETRHead, detr_loss
 from src.moment_experiments.moment_backbone import MomentBackbone
@@ -162,6 +162,7 @@ def main():
     best_val_loss = np.inf
     n_train_subjects = len(train_loader.dataset)
     n_val_subjects = len(val_loader.dataset)
+    train_time_cost = np.zeros((n_steps, n_train_subjects))
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     for step in range(n_steps):
         epoch_start_time = time()
@@ -186,6 +187,9 @@ def main():
                         loss["loss_time"].item() / n_events_in_subject,
                     )
                 )
+                train_time_cost[step, TRAIN_IDS.index(subject_ids[0])] = loss[
+                    "used_time_cost"
+                ]
                 loss = loss["loss"]
 
             loss.backward()
@@ -252,6 +256,9 @@ def main():
 
     pd.DataFrame({"train_loss": train_losses, "val_loss": val_losses}).to_csv(
         f"{models_dir}loss_detr_{timestamp}.csv", index=False
+    )
+    pd.DataFrame(train_time_cost, columns=TRAIN_IDS).to_csv(
+        f"{models_dir}time_cost_train_{timestamp}.csv", index=False
     )
 
 
