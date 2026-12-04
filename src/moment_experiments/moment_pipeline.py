@@ -310,7 +310,7 @@ def main(
 
     models_dir = "src/moment_experiments/saved_models/"
     os.makedirs(models_dir, exist_ok=True)
-    n_steps = 100
+    n_steps = 20
     train_losses = np.zeros((n_steps,))
     val_losses = np.zeros((n_steps,))
     macro_f1_sums = np.zeros((n_steps,))
