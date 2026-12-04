@@ -20,7 +20,7 @@ from torch import (
     zeros,
 )
 
-from src.moment_experiments.moment_backbone import MomentBackbone
+from src.detr.backbone import Backbone
 
 
 class TemporalPositionalEncoding(nn.Module):
@@ -53,7 +53,7 @@ class TemporalPositionalEncoding(nn.Module):
 class DETRHead(nn.Module):
     def __init__(
         self,
-        backbone: MomentBackbone,
+        backbone: Backbone,
         hidden_dim: int,
         n_event_types: int = 2,
         n_decoder_layers: int = 3,
