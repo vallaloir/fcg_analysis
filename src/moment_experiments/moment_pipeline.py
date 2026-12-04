@@ -11,6 +11,8 @@ from torch import backends, cuda, manual_seed, nn, no_grad, optim, save, utils
 from torch.utils.data import DataLoader
 
 from src.enums import Phase, Task
+from src.evaluation_config import EvaluationConfig
+from src.event_evaluation import evaluate_predictions
 from src.foster_config import TRAIN_IDS, FOSTERCardiacConfig, FOSTERRespiratoryConfig
 from src.foster_dataset import FOSTERDataset
 from src.moment_experiments.detr_head import DETRHead, detr_loss
@@ -139,11 +141,13 @@ def main():
         task,
         1 if upsample else model.backbone.moment.patch_len,
     )
+    window_duration = val_loader.dataset.window_in_s
+    overlap = val_loader.dataset.overlap
     ## generate_no_event_window contains the logic to know how many
     ## potential events there can be in a window
     no_event_window_labels = train_loader.dataset.generate_no_event_window()["labels"]
     model.define_max_number_of_events_in_window(no_event_window_labels.shape[0])
-    no_event_label = no_event_window_labels[0]
+    no_event_label = no_event_window_labels[0].item()
 
     optimizer = optim.AdamW(
         [p for p in model.parameters() if p.requires_grad],
@@ -159,15 +163,16 @@ def main():
     n_steps = 100
     train_losses = np.zeros((n_steps,))
     val_losses = np.zeros((n_steps,))
-    best_val_loss = np.inf
+    macro_f1_sums = np.zeros((n_steps,))
+    best_f1_macro = 0
     n_train_subjects = len(train_loader.dataset)
     n_val_subjects = len(val_loader.dataset)
     train_time_cost = np.zeros((n_steps, n_train_subjects))
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    s_freq = val_loader.dataset.s_freq
+    DEFAULT_SUBJECT_LOSS = 5
     for step in range(n_steps):
         epoch_start_time = time()
-        other_train_losses = []
-        other_val_losses = []
         # TRAINING
         model.train(True)
         train_loss = 0
@@ -181,19 +186,16 @@ def main():
             loss = loss_fn(outputs, targets, no_event_label)
             n_events_in_subject = (targets["labels"] != no_event_label).sum().item()
             if head_type == "detr":
-                other_train_losses.append(
-                    (
-                        loss["loss_class"].item() / n_events_in_subject,
-                        loss["loss_time"].item() / n_events_in_subject,
-                    )
-                )
                 train_time_cost[step, TRAIN_IDS.index(subject_ids[0])] = loss[
                     "used_time_cost"
                 ]
                 loss = loss["loss"]
 
             loss.backward()
-            train_loss += loss.item() / n_events_in_subject
+            # Add a default heavy subject loss if it could not be calculated
+            train_loss += (
+                loss.item() if ~np.isnan(loss.item()) else DEFAULT_SUBJECT_LOSS
+            )
 
             grad = nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             # print("Gradient norm:", grad.item())
@@ -203,6 +205,12 @@ def main():
 
         # VALIDATION
         model.eval()
+        all_pred_subjects = []
+        all_pred_events = []
+        all_pred_times = []
+        all_target_subjects = []
+        all_target_events = []
+        all_target_times = []
         val_loss = 0
         with no_grad():
             for x, x_lengths, targets, target_lengths, subject_ids in val_loader:
@@ -212,36 +220,105 @@ def main():
                 loss = loss_fn(outputs, targets, no_event_label)
                 n_events_in_subject = (targets["labels"] != no_event_label).sum().item()
                 if head_type == "detr":
-                    other_val_losses.append(
-                        (
-                            loss["loss_class"].item() / n_events_in_subject,
-                            loss["loss_time"].item() / n_events_in_subject,
-                        )
-                    )
                     loss = loss["loss"]
-                val_loss += loss.item() / n_events_in_subject
+                val_loss += (
+                    loss.item() if ~np.isnan(loss.item()) else DEFAULT_SUBJECT_LOSS
+                )
+
+                # Extract predictions and targets for evaluation
+                first_second_per_window = (
+                    np.arange(0, x.shape[1])[:, None]
+                    * int((1 - overlap) * window_duration * s_freq)
+                    / s_freq
+                )
+                subject_ids = np.array(subject_ids)
+                logits, times = (
+                    outputs["logits"].cpu().numpy(),
+                    outputs["times"].cpu().numpy(),
+                )
+
+                all_events = logits.argmax(axis=-1)
+                only_pred_events_mask = all_events != no_event_label
+                pred_events = all_events[only_pred_events_mask].flatten()
+                pred_times = (times * window_duration + first_second_per_window)[
+                    only_pred_events_mask
+                ].flatten()
+                sort_preds_chronologically = np.argsort(pred_times)
+                pred_times = pred_times[sort_preds_chronologically]
+                pred_events = pred_events[sort_preds_chronologically]
+                pred_subjects = np.broadcast_to(
+                    subject_ids.reshape(-1, 1, 1), all_events.shape
+                )[only_pred_events_mask].flatten()[sort_preds_chronologically]
+
+                target_events = targets["labels"].cpu().numpy()
+                only_target_events_mask = target_events != no_event_label
+                target_events = target_events[only_target_events_mask].flatten()
+                target_times = (
+                    targets["times"].cpu().numpy() * window_duration
+                    + first_second_per_window
+                )[only_target_events_mask].flatten()
+                sort_targets_chronologically = np.argsort(target_times)
+                target_times = target_times[sort_targets_chronologically]
+                target_events = target_events[sort_targets_chronologically]
+                target_subjects = np.broadcast_to(
+                    subject_ids.reshape(-1, 1, 1),
+                    targets["labels"].shape,
+                )[only_target_events_mask].flatten()[sort_targets_chronologically]
+
+                # Save predictions and targets for evaluation
+                all_pred_subjects.append(pred_subjects)
+                all_pred_events.append(pred_events)
+                all_pred_times.append(pred_times)
+                all_target_subjects.append(target_subjects)
+                all_target_events.append(target_events)
+                all_target_times.append(target_times)
         val_losses[step] = val_loss / n_val_subjects
-        scheduler.step(val_losses[step])
 
         with open(f"{models_dir}run_{timestamp}.log", "a") as f:
-            other_train_losses_str = (
-                f" (class: {sum(loss[0] for loss in other_train_losses) / n_val_subjects}, time: {sum(loss[1] / n_val_subjects for loss in other_train_losses)})"
-                if head_type == "detr"
-                else ""
-            )
-            other_val_losses_str = (
-                f" (class: {sum(loss[0] for loss in other_val_losses) / n_val_subjects}, time: {sum(loss[1] / n_val_subjects for loss in other_val_losses)})"
-                if head_type == "detr"
-                else ""
-            )
             print(
-                f"LOSS train: {train_losses[step]}{other_train_losses_str} validation: {val_losses[step]}{other_val_losses_str} for epoch {step + 1}/{n_steps} in {time() - epoch_start_time} s with LR {optimizer.param_groups[0]['lr']}",
+                f"LOSS train: {train_losses[step]} validation: {val_losses[step]} for epoch {step + 1}/{n_steps} in {time() - epoch_start_time} s with LR {optimizer.param_groups[0]['lr']}",
                 file=f,
             )
 
+        # EVALUATION
+        predictions, targets = (
+            pd.DataFrame(
+                {
+                    "participant_id": np.char.mod(
+                        "sub%03d", np.concatenate(all_pred_subjects)
+                    ),
+                    "event": np.concatenate(all_pred_events),
+                    "time_s": np.concatenate(all_pred_times),
+                }
+            ),
+            pd.DataFrame(
+                {
+                    "participant_id": np.char.mod(
+                        "sub%03d", np.concatenate(all_target_subjects)
+                    ),
+                    "event": np.concatenate(all_target_events),
+                    "time_s": np.concatenate(all_target_times),
+                }
+            ),
+        )
+        task = val_loader.dataset.task
+        event_names = np.array(task.value)
+        predictions["event"] = event_names[predictions["event"]]
+        targets["event"] = event_names[targets["event"]]
+
+        # Evaluate the model
+        config = EvaluationConfig(task, Phase.Validation)
+        f1_macro_all_events = evaluate_predictions(predictions, targets, config)[
+            "macro"
+        ].f1.sum()
+        macro_f1_sums[step] = f1_macro_all_events
+
+        # Reduce learning rate if evaluation does not improve
+        scheduler.step(f1_macro_all_events)
+
         # Save best model
-        if val_losses[step] < best_val_loss:
-            best_val_loss = val_losses[step]
+        if f1_macro_all_events > best_f1_macro:
+            best_f1_macro = f1_macro_all_events
             model_path = f"{models_dir}model_{timestamp}_{step}.pt"
             save(
                 {
@@ -254,9 +331,13 @@ def main():
                 model_path,
             )
 
-    pd.DataFrame({"train_loss": train_losses, "val_loss": val_losses}).to_csv(
-        f"{models_dir}loss_detr_{timestamp}.csv", index=False
-    )
+    pd.DataFrame(
+        {
+            "train_loss": train_losses,
+            "val_loss": val_losses,
+            "macro_f1_sum": macro_f1_sums,
+        }
+    ).to_csv(f"{models_dir}loss_detr_{timestamp}.csv", index=False)
     pd.DataFrame(train_time_cost, columns=TRAIN_IDS).to_csv(
         f"{models_dir}time_cost_train_{timestamp}.csv", index=False
     )
