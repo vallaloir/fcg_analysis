@@ -1,13 +1,18 @@
 import os
+from typing import Literal
 
 # import numpy as np
 import torch
+
+MODEL_TYPE = Literal["moment", "soter", "none"]
 
 
 class Backbone(torch.nn.Module):
     def __init__(
         self,
-        backbone_model: torch.nn.Module,
+        model_name: MODEL_TYPE,
+        # None in the case of SOTER or testing DETR only
+        backbone_model: torch.nn.Module | None,
         output_dim: int,
         detr_dim: int,
         freeze: bool,
@@ -41,6 +46,33 @@ class Backbone(torch.nn.Module):
         start_window: int | None = None,
         end_window: int | None = None,
     ) -> torch.tensor:
+        if self.model_name == "moment":
+            h = self._forward_moment(x, subject_ids, start_window, end_window)
+        else:  # For SOTER and DETR-only, SOTER embeddings are passed directly
+            h = x  # SOTER comes with the correct window
+            # Add the "patch" dimension if DETR-only is wanted
+            if self.model_name == "none":
+                if start_window is not None:
+                    x = x[start_window:end_window]
+                n_heads = 8  # Hard-coded default from DETR head
+                B, W, S = x.shape
+                h = x.unsqueeze(-1).reshape(B, W, int(S / n_heads), n_heads)
+
+        # Use as batch the combination of batch and window for rest of pipeline
+        B, W, P, D = h.shape
+        h = h.reshape(B * W, P, D)
+
+        return h
+
+    def _forward_moment(
+        self,
+        x: torch.tensor,
+        subject_ids: torch.tensor,
+        start_window: int | None = None,
+        end_window: int | None = None,
+    ) -> torch.tensor:
+        if self.backbone_model is None:
+            raise AttributeError("MOMENT requires the model to be passed")
         # Load embeddings from cache if available
         if self.freeze:
             # DEBUG: print("Checking foundation model embeddings from cache...")
@@ -131,10 +163,6 @@ class Backbone(torch.nn.Module):
             )
             # Undo the transposition
             h = h.reshape(B, W, D, n_samples).transpose(2, 3)
-
-        # Use as batch the combination of batch and window for rest of pipeline
-        B, W, P, D = h.shape
-        h = h.reshape(B * W, P, D)
 
         return h
 

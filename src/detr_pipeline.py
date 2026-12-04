@@ -3,10 +3,10 @@ import random
 from collections.abc import Callable
 from datetime import datetime
 from time import time
+from typing import get_args
 
 import numpy as np
 import pandas as pd
-from momentfm import MOMENTPipeline
 from torch import (
     backends,
     cuda,
@@ -23,7 +23,7 @@ from torch import (
 from torch import device as Device
 from torch.utils.data import DataLoader
 
-from src.detr.backbone import Backbone
+from src.detr.backbone import MODEL_TYPE, Backbone
 from src.detr.detr_head import DETRHead, detr_loss
 from src.enums import Phase, Task
 from src.evaluation_config import EvaluationConfig
@@ -50,6 +50,7 @@ def control_randomness(seed: int = 42) -> None:
 
 
 def load_model(
+    model_type: MODEL_TYPE,
     device: Device,
     upsample: bool,
     use_tpe: bool,
@@ -61,6 +62,8 @@ def load_model(
 
     PARAMS
     ------
+    model_type : MODEL_TYPE
+        The name in small letters of the backbone model to be used
     device : torch.device
         In which device the model should be loaded
     upsample : bool
@@ -80,15 +83,21 @@ def load_model(
     model : DETRHead
         Returns the selected backbone/embedding loader with the DETR head
     """
-    backbone = MOMENTPipeline.from_pretrained(
-        "AutonLab/MOMENT-1-large",
-        model_kwargs={"task_name": "embedding"},
-    )
-    backbone.init()
-    output_dim = backbone.config.d_model
+    backbone = None
+    output_dim = 0
+    if model_type == "moment":
+        from momentfm import MOMENTPipeline
+
+        backbone = MOMENTPipeline.from_pretrained(
+            "AutonLab/MOMENT-1-large",
+            model_kwargs={"task_name": "embedding"},
+        )
+        backbone.init()
+        output_dim = backbone.config.d_model
 
     # Shared backbone for DETR
     backbone_detr = Backbone(
+        model_name=model_type,
         backbone_model=backbone,
         output_dim=output_dim,
         detr_dim=hidden_dim,
@@ -237,6 +246,7 @@ def _get_full_outputs_in_batches(
 
 
 def main(
+    model_type: MODEL_TYPE,
     task: Task,
     upsample: bool,
     use_tpe: bool,
@@ -251,6 +261,8 @@ def main(
 
     PARAMS
     ------
+    model_type : MODEL_TYPE
+        The name in small letters of the backbone model to be used
     task : Task
         The task the model should be trained for
     upsample : bool
@@ -268,7 +280,15 @@ def main(
     control_randomness(seed)
 
     device = "cuda" if cuda.is_available() else "cpu"
-    model = load_model(device, upsample, use_tpe, hidden_dim, window_duration, overlap)
+    model = load_model(
+        model_type,
+        device,
+        upsample,
+        use_tpe,
+        hidden_dim,
+        window_duration,
+        overlap,
+    )
     # Hard-code some found limits to decide whether to run as such or load
     # batches of windows since otherwise does not fit in memory,
     # different computers may need different limits
@@ -282,7 +302,9 @@ def main(
     # the initialisation of the model before defining the optimiser
     train_loader, val_loader, test_loader = get_dataset_loaders(
         task,
-        1 if upsample else model.backbone.backbone_model.patch_len,
+        1
+        if upsample or model.backbone.model_name != "moment"
+        else model.backbone.backbone_model.patch_len,
         window_duration,
         overlap,
     )
@@ -308,7 +330,7 @@ def main(
         optimizer, mode="min", factor=0.5, patience=8, threshold=0.001, min_lr=1e-6
     )
 
-    models_dir = f"saved_models/experiments/detr/"
+    models_dir = f"saved_models/{model_type}/detr/"
     os.makedirs(models_dir, exist_ok=True)
     n_steps = 20
     train_losses = np.zeros((n_steps,))
@@ -490,7 +512,7 @@ def main(
             model_path = f"{models_dir}model_{timestamp}_{step}.pt"
             save(
                 {
-                    "backbone": "moment",
+                    "backbone": model_type,
                     "head": "detr",
                     "task": task.name,
                     "upsample": upsample,
@@ -521,9 +543,12 @@ def main(
 
 
 def _restore_saved_model(
-    model_version: str, phase: Phase, device: Device
+    model_type: MODEL_TYPE,
+    model_version: str,
+    phase: Phase,
+    device: Device,
 ) -> tuple[DETRHead, DataLoader, dict]:
-    models_dir = f"saved_models/experiments/detr/"
+    models_dir = f"saved_models/{model_type}/detr/"
     saved_model_dict = load(
         f"{models_dir}model_{model_version}.pt", map_location=device
     )
@@ -531,6 +556,7 @@ def _restore_saved_model(
     overlap = saved_model_dict["overlap"]
     n_patches_in_window = saved_model_dict["n_patches_in_window"]
     model = load_model(
+        model_type,
         device,
         saved_model_dict["upsample"],
         n_patches_in_window != 0,
@@ -655,18 +681,22 @@ def _get_targets_and_predictions(
     )
 
 
-def evaluate(model_version: str, phase: Phase) -> None:
+def evaluate(model_type: MODEL_TYPE, model_version: str, phase: Phase) -> None:
     """Evaluates the required model on the selected phase.
 
     PARAMS
     ......
+    model_type : MODEL_TYPE
+        The name in small letters of the backbone model to be used
     model_version : str
         The timestamp and step of the model to be evaluated as in the name
     phase : Phase
         The phase to be evaluated
     """
     device = "cuda" if cuda.is_available() else "cpu"
-    model, loader, params = _restore_saved_model(model_version, phase, device)
+    model, loader, params = _restore_saved_model(
+        model_type, model_version, phase, device
+    )
     upsample = model.backbone.upsample
     hidden_dim = model.hidden_dim
     get_outputs = (
@@ -684,7 +714,7 @@ def evaluate(model_version: str, phase: Phase) -> None:
     # Evaluate the model
     config = EvaluationConfig(task, phase)
     results = evaluate_predictions(predictions, targets, config)
-    results_dir = f"evaluation_results/experiments/detr/model_{model_version}/"
+    results_dir = f"evaluation_results/{model_type}/detr/model_{model_version}/"
     os.makedirs(results_dir, exist_ok=True)
     for df_name in results:
         pd.DataFrame(results[df_name]).to_csv(
@@ -696,6 +726,9 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--model-type", type=str, choices=get_args(MODEL_TYPE), default="moment"
+    )
     parser.add_argument(
         "--task", type=str, choices=Task._member_names_, default="Cardiac"
     )
@@ -722,14 +755,15 @@ if __name__ == "__main__":
     choosing_evaluation = args.evaluate is not None or args.model is not None
     if choosing_evaluation and args.evaluate is not None and args.model is not None:
         print(f"Evaluating {args.model_type}...")
-        evaluate(args.model, Phase[args.evaluate])
+        evaluate(args.model_type, args.model, Phase[args.evaluate])
     elif choosing_evaluation:
         raise AttributeError(
             "Both evaluate and model should be defined to evaluate a model"
         )
     else:
-        print("Training with DETR...")
+        print(f"Training {args.model_type} with DETR...")
         main(
+            args.model_type,
             Task[args.task],
             args.upsample,
             args.use_tpe,
