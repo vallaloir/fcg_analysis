@@ -14,6 +14,7 @@ FOSTER/
 
 # Training runs
 soter_experiments/runs/
+src/moment_experiments/saved_models/
 
 # Private local development checks
 soter_experiments/local_checks/
