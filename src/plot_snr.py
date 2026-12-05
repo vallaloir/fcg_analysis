@@ -9,6 +9,7 @@ import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 from src.foster_config import TEST_IDS
@@ -26,7 +27,20 @@ def plot(scores: pd.DataFrame, snr: pd.DataFrame, path: Path, bins: int = 10) ->
     t['method'] = t.model.str.replace(r'_s\d+$', '', regex=True)
     per_model = t.groupby(['method', 'model', 'event', 'bin'])[['tp', 'fp', 'fn']].sum()
     g = f1(per_model).groupby(['method', 'event', 'bin']).agg(['mean', 'std']).fillna(0)
-    fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), sharey=True)
+    fig, (h, *axes) = plt.subplots(1, 3, figsize=(13, 3.8))
+    axes[1].sharey(axes[0])
+    # Grey/black, not the method colours: train/val vs test is a different identity.
+    rest = snr.loc[~snr.participant_id.isin(b.participant_id) & snr.snr_db.notna(), 'snr_db']
+    both = pd.concat([rest, b.snr_db])
+    # ponytail: 0.2-99.8 percentile range; a handful of outlier blocks would otherwise stretch the axis.
+    edges = np.linspace(*both.quantile([0.002, 0.998]), 40)
+    h.hist(rest, edges, density=True, color='#c9c8c1', label=f'train/val ({len(rest)} blocks)')
+    h.hist(b.snr_db, edges, density=True, histtype='step', color='#0b0b0b', linewidth=1.5,
+           label=f'test ({len(b)} blocks)')
+    h.set(title='Block SNR distribution', xlabel='Block SNR (dB)', ylabel='Density')
+    h.set_ylim(top=h.get_ylim()[1] * 1.3)  # headroom for the legend
+    h.legend(frameon=False, loc='upper left', fontsize=9)
+    h.spines[['top', 'right']].set_visible(False)
     for ax, event in zip(axes, ('S1', 'S2')):
         for m, colour in zip(dict.fromkeys(t.method), ('#2a78d6', '#eb6834', '#3a9e5f', '#8a5cc2')):
             r = g.loc[(m, event)]
