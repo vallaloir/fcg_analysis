@@ -1,4 +1,4 @@
-"""FCG signal quality per 10 s block, and per-block detection scores.
+"""FCG signal quality per 5 s block, and per-block detection scores.
 
 SNR (dB) = power of the heart-sound component inside labelled S1/S2 segments
 over its power in the systole/diastole between them. Labels are onsets only, so
@@ -21,7 +21,7 @@ from src.foster_config import TEST_IDS, TRAIN_IDS, VAL_IDS
 from src.preprocessing import preprocess_subject
 from src.springer_baseline import FS, read_labels
 
-BLOCK_S = 10.0
+BLOCK_S = 5.0
 SOUND_S = {'S1': 0.122, 'S2': 0.094}  # Springer's mean S1/S2 durations
 MAX_GAP_S = 2.0  # onsets further apart are a missed beat: gap left unlabelled
 MIN_BEATS = 2  # fewer labelled S1s in a block: no SNR (NaN), block still scored
@@ -120,7 +120,7 @@ if __name__ == '__main__':
     assert mask[int(0.55 * fs)] == 1 and mask[int(0.7 * fs)] == 0 and mask[int(0.2 * fs)] == -1
     hs = (mask == 1) * np.sin(np.arange(20 * fs) * 0.3)
     hs += rng.normal(0, 0.01, len(hs)) * np.r_[np.ones(10 * fs), np.full(10 * fs, 10.)]
-    blocks = block_snr(hs, 0.0, labels, fs)
+    blocks = block_snr(hs, 0.0, labels, fs, block_s=10)
     assert len(blocks) == 2 and blocks.snr_db.iloc[0] - blocks.snr_db.iloc[1] > 15, blocks
     perfect = block_scores(labels, labels, blocks)
     assert (perfect.f1 == 1).all() and (perfect.tp > 0).all()
