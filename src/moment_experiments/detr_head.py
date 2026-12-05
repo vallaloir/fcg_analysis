@@ -183,9 +183,9 @@ def detr_loss(
             class_targets != no_event_label
         )
 
-    true_times = (
-        gather(targets["times"], -1, indices)[is_not_no_event].to(device).flatten()
-    )
+    true_times = gather(targets["times"].to(device), -1, indices)[
+        is_not_no_event
+    ].flatten()
     pred_times = times[is_not_no_event].to(device).flatten()
 
     class_weights = ones(C, device=device)
