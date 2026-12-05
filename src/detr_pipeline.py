@@ -219,7 +219,7 @@ def _get_full_outputs_in_batches(
     batch_size = 500
     if model.backbone.model_name == "soter":
         # Setup all the necessary files
-        export = Path("embedding_indexes/soter/cardiac")
+        export = Path("src/soter/cardiac_embedding_index")
         cache = Path(".soter_cache/feature_cache/")
         # Ensure all the windows are sorted by start time
         # (and also by participant ID to avoid mistakes)
@@ -597,10 +597,15 @@ def _restore_saved_model(
         window_duration,
         overlap,
     )
+    n_heads = 8  # Hard-coded default from DETR head
     patch_len = (
         1
         if saved_model_dict["upsample"] or model_type == "soter"
-        else model.backbone.backbone_model.patch_len
+        else (
+            model.backbone.backbone_model.patch_len
+            if model.backbone.backbone_model is not None
+            else n_heads
+        )
     )
     train_loader, val_loader, test_loader = get_dataset_loaders(
         Task[saved_model_dict["task"]], patch_len, window_duration, overlap
@@ -736,7 +741,8 @@ def evaluate(model_type: MODEL_TYPE, model_version: str, phase: Phase) -> None:
     hidden_dim = model.hidden_dim
     get_outputs = (
         _get_outputs_for_full_recording
-        if (not upsample and hidden_dim < 500) or (upsample and hidden_dim < 200)
+        if model_type != "soter"
+        and ((not upsample and hidden_dim < 500) or (upsample and hidden_dim < 200))
         else _get_full_outputs_in_batches
     )
 
@@ -747,7 +753,7 @@ def evaluate(model_type: MODEL_TYPE, model_version: str, phase: Phase) -> None:
     targets["event"] = event_names[targets["event"]]
 
     # Evaluate the model
-    config = EvaluationConfig(task, phase)
+    config = EvaluationConfig(task, phase, include_mae=True)
     results = evaluate_predictions(predictions, targets, config)
     results_dir = f"evaluation_results/{model_type}/detr/model_{model_version}/"
     os.makedirs(results_dir, exist_ok=True)
