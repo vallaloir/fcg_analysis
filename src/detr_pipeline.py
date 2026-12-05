@@ -752,14 +752,17 @@ def evaluate(model_type: MODEL_TYPE, model_version: str, phase: Phase) -> None:
     predictions["event"] = event_names[predictions["event"]]
     targets["event"] = event_names[targets["event"]]
 
+    results_dir = Path(f"runs/detr/cardiac/{model_type}_detr/model_{model_version}/")
+    os.makedirs(results_dir, exist_ok=True)
+    if phase == Phase.Test:
+        predictions.to_csv(Path(results_dir / "events.csv"), index=False)
+
     # Evaluate the model
     config = EvaluationConfig(task, phase, include_mae=True)
     results = evaluate_predictions(predictions, targets, config)
-    results_dir = f"evaluation_results/{model_type}/detr/model_{model_version}/"
-    os.makedirs(results_dir, exist_ok=True)
     for df_name in results:
         pd.DataFrame(results[df_name]).to_csv(
-            f"{results_dir}{df_name}_{phase.name.lower()}.csv", index=False
+            results_dir / f"{df_name}_{phase.name.lower()}.csv", index=False
         )
 
 
