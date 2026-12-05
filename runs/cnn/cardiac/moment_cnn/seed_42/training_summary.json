@@ -1,0 +1,7 @@
+{
+  "epochs_completed": 7,
+  "best_epoch": 2,
+  "best_val_loss": 0.2831855996251538,
+  "patience": 5,
+  "stop_reason": "early_stopping"
+}
