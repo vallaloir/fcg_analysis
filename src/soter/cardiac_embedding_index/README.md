@@ -16,13 +16,16 @@ Inputs are HS_PZT at 1 kHz, with 512-sample windows and 256-sample stride.
 Polarity correction and per-window standardization precede extraction.
 Each float32 embedding has shape `[512, 384]`; do not flip or rescale it again.
 Preserve the namespace/subdirectory structure when downloading the cache.
+The shared extractor is `python -m src.soter.prepare_features`; its output is
+independent of the downstream CNN or DETR head. See the
+[preparation commands](../../../docs/cnn_experiments/README.md#prepare-soter-embeddings-when-needed).
 
 ```python
 from pathlib import Path
 import numpy as np
 import pandas as pd
 
-index = Path('embedding_indexes/soter/cardiac')
+index = Path('src/soter/cardiac_embedding_index')
 cache = Path('/path/to/feature_cache')
 row = pd.read_csv(index / 'windows.csv').iloc[0]
 embedding = np.load(cache / row.embedding_file, allow_pickle=False)

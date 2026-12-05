@@ -1,7 +1,6 @@
 """Shared timing, targets, and window datasets for frozen embedding caches."""
 
 from functools import lru_cache
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -9,7 +8,8 @@ import torch
 from torch.utils.data import Dataset
 
 from src.cnn.targets import targets
-from src.foster_config import TRAIN_IDS, VAL_IDS, TEST_IDS
+from src.foster_config import TEST_IDS, TRAIN_IDS, VAL_IDS
+from src.soter.prepare_features import make_manifest as _make_manifest
 
 
 def recording_timing(path, fs, recording_seconds=None):
@@ -92,38 +92,15 @@ class CachedWindows(Dataset):
     def window_info(self, index):
         r, w = self.index[index]
         record = self.records[r]
-        return dict(
-            participant_id=record["id"],
-            start_sample=int(record["starts"][w]),
-            start_time_s=float(record["t0"] + record["starts"][w] / record["fs"]),
-        )
+        return {
+            "participant_id": record["id"],
+            "start_sample": int(record["starts"][w]),
+            "start_time_s": float(record["t0"] + record["starts"][w] / record["fs"]),
+        }
 
 
 def make_manifest(args):
-    """Use the shared subject lists without local split or exclusion overrides."""
-    groups = dict(train=list(TRAIN_IDS), val=list(VAL_IDS), test=list(TEST_IDS))
-    all_ids = [subject for ids in groups.values() for subject in ids]
-    if len(all_ids) != len(set(all_ids)):
-        raise ValueError("Shared subject lists must be unique and disjoint")
-    if not groups["train"] or not groups["val"]:
-        raise ValueError("Shared config must contain training and validation subjects")
-    data_dir, labels_dir = (
-        Path(args.data_dir).resolve(),
-        Path(args.labels_dir).resolve(),
+    """Build the shared FOSTER manifest for cached CNN training."""
+    return _make_manifest(
+        args, groups={"train": list(TRAIN_IDS), "val": list(VAL_IDS), "test": list(TEST_IDS)}
     )
-    rows = []
-    for split, ids in groups.items():
-        for subject in ids:
-            filename = f"sub{subject:03d}.csv"
-            rows.append(
-                dict(
-                    participant_id=f"sub{subject:03d}",
-                    signal_csv=str(data_dir / filename),
-                    label_csv=str(labels_dir / filename),
-                    split=split,
-                )
-            )
-    manifest = pd.DataFrame(
-        rows, columns=["participant_id", "signal_csv", "label_csv", "split"]
-    )
-    return manifest

@@ -17,7 +17,8 @@ Cached embeddings → CNN event scores → overlap averaging → event timestamp
 | [calibrate.py](calibrate.py) | Validation-only sound-threshold and class-margin fitting |
 | [predict.py](predict.py) | Cached-window scoring and optional timestamp evaluation |
 | [postprocessing.py](postprocessing.py) | Hann merging, peak detection, event assignment |
-| [soter/](soter/) | Indexed-array adapter and separate frozen feature preparation |
+| [soter/](soter/) | CNN adapter for indexed SOTER arrays |
+| [../soter/](../soter/) | Shared frozen SOTER extraction, preprocessing, and disk cache |
 | [moment/](moment/README.md) | Subject-tensor cache adapter |
 
 The head projects each embedding to 64 features with a kernel-1 convolution, then

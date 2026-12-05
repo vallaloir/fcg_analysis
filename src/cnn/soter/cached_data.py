@@ -14,6 +14,13 @@ from src.cnn.cached_data import recording_timing, add_targets
 @lru_cache(maxsize=2)
 def read_index(directory):
     directory = Path(directory)
+    project = Path(__file__).resolve().parents[3]
+    if (
+        not directory.exists()
+        and directory.resolve() == project / "embedding_indexes/soter/cardiac"
+    ):
+        # Completed checkpoints retain the original index path.
+        directory = project / "src/soter/cardiac_embedding_index"
     metadata = json.loads((directory / "metadata.json").read_text())
     table = pd.read_csv(directory / "windows.csv")
     if table.duplicated(["participant_id", "start_sample"]).any():

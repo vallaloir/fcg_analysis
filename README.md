@@ -35,14 +35,22 @@ versions; select one group at a time. Cached CNN training needs only base depend
 | --- | --- |
 | [src/foster_config.py](src/foster_config.py) | Shared subject splits, task settings, and polarity policy |
 | [src/foster_dataset.py](src/foster_dataset.py), [preprocessing.py](src/preprocessing.py) | Component preprocessing and windowing |
+| [src/soter/](src/soter/) | Shared frozen SOTER feature extraction for CNN and DETR heads |
 | [src/cnn/](src/cnn/README.md) | Cache-only CNN training, calibration, and prediction |
 | [src/detr/](src/detr/), [detr_pipeline.py](src/detr_pipeline.py) | DETR-style head and pipeline |
 | [ground_truth/](ground_truth/README.md) | Annotation generation and review |
-| [embedding_indexes/soter/cardiac/](embedding_indexes/soter/cardiac/README.md) | Shared SOTER embedding index; arrays distributed separately |
+| [src/soter/cardiac_embedding_index/](src/soter/cardiac_embedding_index/README.md) | Shared SOTER embedding index; arrays distributed separately |
 | [runs/](runs/README.md) | Saved experiment outputs included with the submission |
 
 See the [experiment guide](docs/cnn_experiments/README.md) for the training plan,
 individual commands, calibration, evaluation, and reporting.
+
+## SOTER and temporal CNN
+
+The [SOTER extractor](src/soter/prepare_features.py) turns overlapping FCG windows into frozen embeddings for downstream models. The
+[cardiac embedding index](src/soter/cardiac_embedding_index/README.md) maps each window to its cached embedding.
+
+The [temporal CNN](src/cnn/README.md) learns to detect S1 and S2 onsets from cached SOTER or MOMENT embeddings. The workflow trains the CNN head, calibrates its event detection settings on validation subjects, and evaluates the saved checkpoint and settings on held-out test subjects.
 
 ## MOMENT EXPERIMENTS
 

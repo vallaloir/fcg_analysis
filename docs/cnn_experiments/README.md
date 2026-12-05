@@ -1,5 +1,11 @@
 # CNN experiments
 
+To recreate the reported cardiac CNN experiments, use the inputs below and train
+one head per backbone and seed (42, 43, and 44). Calibrate each run on its
+validation split, then apply the saved calibration to the held-out test split.
+Report each seed's results and the mean and sample standard deviation across
+the three seeds for each backbone.
+
 Run commands from the repository root. Install dependencies with `uv sync`.
 If the Python version pinned by the project is not installed, select an available
 interpreter explicitly: for example, `uv sync --python 3.11.10` and
@@ -13,7 +19,7 @@ group so the same environment can also extract SOTER features. The `moment` and
 - Source recordings: `FOSTER/FOSTER_dataset_CSV/subXXX.csv`.
 - Reviewed annotations: `ground_truth/labels_reviewed/subXXX.csv`.
 - SOTER cache: `soter_experiments/feature_cache/`, with the tracked
-  [window index](../../embedding_indexes/soter/cardiac/).
+  [window index](../../src/soter/cardiac_embedding_index/).
 - MOMENT cache: `moment_experiments/feature_cache/0.512s_0.5/`.
 
 The shared [configuration](../../src/foster_config.py) selects subjects and signal
@@ -35,7 +41,7 @@ calibration. Keep the code revision and subject split fixed across all runs.
 
 ```bash
 uv run --group soter python -u -m src.cnn.train --backbone soter \
-  --feature-index embedding_indexes/soter/cardiac \
+  --feature-index src/soter/cardiac_embedding_index \
   --feature-cache-dir soter_experiments/feature_cache \
   --normalization window_standardization --patch-size 1 \
   --window 512 --stride 256 --epochs 30 --patience 5 --batch-size 2 \
@@ -43,7 +49,7 @@ uv run --group soter python -u -m src.cnn.train --backbone soter \
   --out runs/cnn/cardiac/soter_cnn/seed_42
 
 uv run --group soter python -u -m src.cnn.train --backbone soter \
-  --feature-index embedding_indexes/soter/cardiac \
+  --feature-index src/soter/cardiac_embedding_index \
   --feature-cache-dir soter_experiments/feature_cache \
   --normalization window_standardization --patch-size 1 \
   --window 512 --stride 256 --epochs 30 --patience 5 --batch-size 2 \
@@ -51,7 +57,7 @@ uv run --group soter python -u -m src.cnn.train --backbone soter \
   --out runs/cnn/cardiac/soter_cnn/seed_43
 
 uv run --group soter python -u -m src.cnn.train --backbone soter \
-  --feature-index embedding_indexes/soter/cardiac \
+  --feature-index src/soter/cardiac_embedding_index \
   --feature-cache-dir soter_experiments/feature_cache \
   --normalization window_standardization --patch-size 1 \
   --window 512 --stride 256 --epochs 30 --patience 5 --batch-size 2 \
@@ -113,26 +119,15 @@ inspection clips. Omit them for final full-coverage evaluation. `--feature-cache
 and SOTER's `--feature-index` override saved feature locations. `--evaluate` reads
 annotations; prediction without it needs no labels.
 
-## Report the six runs
-
-For each backbone, report every seed and mean ± sample standard deviation (ddof=1)
-across the three seeds. Keep pooled and subject-macro metrics separate, and report
-S1/S2 individually. Match predictions within ±50 ms using the shared evaluator.
-MAE includes only correctly matched events and must accompany precision/recall/F1.
-
-A comparison notebook can read the saved CSVs without rerunning inference. Check
-that settings, subject splits, checkpoint-policy identities, and eligible coverage
-are consistent across seeds. Retain all seeds; do not select a seed using test F1.
-This measures training-seed variability with a fixed split, not cross-validation
-or uncertainty across subject splits.
 
 ## Prepare SOTER embeddings when needed
 
-Skip this step when a compatible cache and index already exist. Only preparation
+Skip this step when a compatible cache and index already exist. The shared
+extractor lives in `src/soter/` and can supply CNN or DETR heads. Only preparation
 requires the pretrained repository/checkpoint and the `soter` dependency group.
 
 ```bash
-uv run --group soter python -u -m src.cnn.soter.prepare_features \
+uv run --group soter python -u -m src.soter.prepare_features \
   --soter-repo /path/to/SOTER --checkpoint /path/to/pretrained/checkpoint \
   --feature-cache-dir soter_experiments/feature_cache \
   --split train val --device mps --out runs/feature_indexes/soter_train_val
@@ -144,16 +139,3 @@ be selected explicitly with `--split test`, or include all three splits for a
 combined index. `--read-only` verifies/indexes existing features without computing
 misses. `--settings` accepts saved input settings, including training-fitted MinMax
 parameters when relevant. Head training never rescales the stored embeddings.
-
-## Other entry point
-
-The independent DETR pipeline is [src/detr_pipeline.py](../../src/detr_pipeline.py).
-Its arguments select the backbone, windowing, head dimensions, seed, and evaluation
-phase. Inspect its CLI with:
-
-```bash
-uv run --group moment python -m src.detr_pipeline --help
-```
-
-DETR cache locations are configured in its backbone/pipeline code; the CNN commands
-above do not configure or launch DETR.

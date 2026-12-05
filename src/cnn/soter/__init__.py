@@ -1,1 +1,1 @@
-"""SOTER feature extraction and CNN commands."""
+"""CNN adapter for indexed SOTER caches and legacy extraction imports."""
