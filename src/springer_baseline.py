@@ -14,6 +14,7 @@ from ground_truth import springer
 from src.enums import Device, Phase, Task
 from src.evaluation_config import EvaluationConfig
 from src.event_evaluation import evaluate_predictions
+from src.foster_config import TEST_IDS, TRAIN_IDS, VAL_IDS
 from src.preprocessing import preprocess_subject
 
 FS = 1000  # same rate the learned models receive
@@ -42,15 +43,17 @@ def save(results: dict, out: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument('--phase', choices=['train', 'validation', 'test'], default='test')
+    p.add_argument('--phase', choices=['train', 'validation', 'test', 'all'], default='test')
     p.add_argument('--data-dir', type=Path, default=Path('FOSTER/FOSTER_dataset_CSV'))
     p.add_argument('--params', type=Path, default=Path('Info_SG_foster.xlsx'))
     p.add_argument('--out', type=Path, default=Path('results/springer_baseline'))
     p.add_argument('--tolerance-ms', type=float, default=50.)
     args = p.parse_args()
 
-    config = EvaluationConfig(phase=Phase[args.phase.capitalize()], tolerance_ms=args.tolerance_ms,
-                              include_mae=True)
+    # 'all' = every included subject (train+val+test); the baseline fits nothing, so no leakage.
+    subjects = tuple(TRAIN_IDS + VAL_IDS + TEST_IDS) if args.phase == 'all' else None
+    phase = Phase.Test if args.phase == 'all' else Phase[args.phase.capitalize()]
+    config = EvaluationConfig(phase=phase, subjects=subjects, tolerance_ms=args.tolerance_ms, include_mae=True)
     reviewed = pd.concat([read_labels(Path('ground_truth/labels_reviewed'), s) for s in config.subject_ids])
     predicted = pd.concat([predict(s, args.data_dir, args.params) for s in config.subject_ids])
     args.out.mkdir(parents=True, exist_ok=True)
