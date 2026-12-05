@@ -219,7 +219,7 @@ def _get_full_outputs_in_batches(
     batch_size = 500
     if model.backbone.model_name == "soter":
         # Setup all the necessary files
-        export = Path("soter_experiments/embedding_exports/cardiac_full_training")
+        export = Path("embedding_indexes/soter/cardiac")
         cache = Path(".soter_cache/feature_cache/")
         # Ensure all the windows are sorted by start time
         # (and also by participant ID to avoid mistakes)

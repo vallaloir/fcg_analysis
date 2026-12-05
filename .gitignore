@@ -12,10 +12,10 @@ wheels/
 # Datasets
 FOSTER/
 
-# Training runs
-soter_experiments/runs/
+# Local DETR checkpoints
 src/moment_experiments/saved_models/
 
-# Private local development checks
-soter_experiments/local_checks/
-soter_experiments/reports/
+# Root-level local experiments: caches, downloaded archives, runs, and checks.
+# Source code under src/ is tracked separately.
+/soter_experiments/
+/moment_experiments/
