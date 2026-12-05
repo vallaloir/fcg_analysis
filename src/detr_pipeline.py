@@ -328,11 +328,16 @@ def main(
 
     # Initialise data loaders to be able to complete
     # the initialisation of the model before defining the optimiser
+    n_heads = 8  # Hard-coded default from DETR head
     train_loader, val_loader, test_loader = get_dataset_loaders(
         task,
         1
         if upsample or model.backbone.model_name == "soter"
-        else model.backbone.backbone_model.patch_len,
+        else (
+            model.backbone.backbone_model.patch_len
+            if model.backbone.backbone_model is not None
+            else n_heads
+        ),
         window_duration,
         overlap,
     )
