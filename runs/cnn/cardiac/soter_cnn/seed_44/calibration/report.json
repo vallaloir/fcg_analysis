@@ -1,0 +1,76 @@
+{
+  "run": "/Users/anya/projects/fcg_analysis/runs/cnn/cardiac/soter_cnn/seed_44",
+  "checkpoint_epoch": 7,
+  "checkpoint_id": "205f641004575e127bbee393dddd6226cb4cc6d3f77f7c2fb506d11ae1f5dd02",
+  "backbone": "soter_cached",
+  "split": "val",
+  "recordings": [
+    {
+      "participant_id": "sub011",
+      "begin": 0.0,
+      "end": 391.424,
+      "recording_end": 391.5,
+      "uncovered_tail_seconds": 0.07600000000002183,
+      "complete_windows": 1528,
+      "excluded_tail_windows": 0,
+      "scores_file": "/Users/anya/projects/fcg_analysis/runs/cnn/cardiac/soter_cnn/seed_44/calibration/sub011_clip000_scores.npz",
+      "label_csv": "/Users/anya/projects/fcg_analysis/ground_truth/labels_reviewed/sub011.csv"
+    },
+    {
+      "participant_id": "sub008",
+      "begin": 0.0,
+      "end": 391.68,
+      "recording_end": 391.9,
+      "uncovered_tail_seconds": 0.21999999999997044,
+      "complete_windows": 1529,
+      "excluded_tail_windows": 0,
+      "scores_file": "/Users/anya/projects/fcg_analysis/runs/cnn/cardiac/soter_cnn/seed_44/calibration/sub008_clip000_scores.npz",
+      "label_csv": "/Users/anya/projects/fcg_analysis/ground_truth/labels_reviewed/sub008.csv"
+    },
+    {
+      "participant_id": "sub032",
+      "begin": 0.0,
+      "end": 478.976,
+      "recording_end": 479.2,
+      "uncovered_tail_seconds": 0.22399999999998954,
+      "complete_windows": 1870,
+      "excluded_tail_windows": 0,
+      "scores_file": "/Users/anya/projects/fcg_analysis/runs/cnn/cardiac/soter_cnn/seed_44/calibration/sub032_clip000_scores.npz",
+      "label_csv": "/Users/anya/projects/fcg_analysis/ground_truth/labels_reviewed/sub032.csv"
+    },
+    {
+      "participant_id": "sub023",
+      "begin": 0.0,
+      "end": 431.36,
+      "recording_end": 431.4,
+      "uncovered_tail_seconds": 0.03999999999996362,
+      "complete_windows": 1684,
+      "excluded_tail_windows": 0,
+      "scores_file": "/Users/anya/projects/fcg_analysis/runs/cnn/cardiac/soter_cnn/seed_44/calibration/sub023_clip000_scores.npz",
+      "label_csv": "/Users/anya/projects/fcg_analysis/ground_truth/labels_reviewed/sub023.csv"
+    },
+    {
+      "participant_id": "sub024",
+      "begin": 0.0,
+      "end": 427.008,
+      "recording_end": 427.1,
+      "uncovered_tail_seconds": 0.09200000000004138,
+      "complete_windows": 1667,
+      "excluded_tail_windows": 0,
+      "scores_file": "/Users/anya/projects/fcg_analysis/runs/cnn/cardiac/soter_cnn/seed_44/calibration/sub024_clip000_scores.npz",
+      "label_csv": "/Users/anya/projects/fcg_analysis/ground_truth/labels_reviewed/sub024.csv"
+    }
+  ],
+  "parameters": {
+    "sound_threshold": 0.8,
+    "margin_cutoff": -0.25,
+    "separation": 0.15,
+    "smoothing_ms": 0.0
+  },
+  "intervals": null,
+  "tolerance_ms": 50.0,
+  "feature_cache_dir": "/Users/anya/projects/fcg_analysis/soter_experiments/feature_cache",
+  "window_policy": "complete windows only; no padded or shifted windows",
+  "rule": "gate: mean-subject sound F1; margin: balanced accuracy on matched candidates",
+  "scope": "Validation fitting data; not independent evaluation performance"
+}

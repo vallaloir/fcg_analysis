@@ -1,0 +1,2 @@
+# Optional dense score arrays remain local.
+*.npz
