@@ -128,7 +128,7 @@ def generate_summary():
 
 
 # Plot best runs
-def plot_best_runs():
+def plot_best_runs(output_dir: Path) -> None:
     metrics = ["precision", "recall", "f1", "mae_ms"]
     data = pd.read_csv(Path("runs/pooled_results_per_run.csv"))
     best_models = data[data.phase == "test"]
@@ -168,10 +168,10 @@ def plot_best_runs():
         else:
             ax.set_ylabel("ms")
     plt.tight_layout()
-    plt.savefig(Path("figures/metrics_for_best_models.png"))
+    plt.savefig(output_dir / "metrics_for_best_models.png")
 
 
-def plot_moment_detr_comparisons():
+def plot_moment_detr_comparisons(output_dir: Path) -> None:
     metrics = ["precision", "recall", "f1", "mae_ms"]
     metrics_proper_names = ["Precision", "Recall", "F1", "MAE"]
     data = pd.read_csv(Path("runs/pooled_results_per_run.csv"))
@@ -227,7 +227,7 @@ def plot_moment_detr_comparisons():
         else:
             ax.set_ylabel("ms")
     plt.tight_layout()
-    plt.savefig(Path("figures/metrics_for_no_event.png"))
+    plt.savefig(output_dir / "metrics_for_no_event.png")
 
     time_weight_comparison = data[
         (data.seed == 42)
@@ -263,7 +263,7 @@ def plot_moment_detr_comparisons():
         else:
             ax.set_ylabel("ms")
     plt.tight_layout()
-    plt.savefig(Path("figures/metrics_for_temporal_weight.png"))
+    plt.savefig(output_dir / "metrics_for_temporal_weight.png")
 
     hidden_dimensions_comparison = data[
         (data.seed == 42)
@@ -300,7 +300,7 @@ def plot_moment_detr_comparisons():
         else:
             ax.set_ylabel("ms")
     plt.tight_layout()
-    plt.savefig(Path("figures/metrics_for_hidden_dim.png"))
+    plt.savefig(output_dir / "metrics_for_hidden_dim.png")
 
     tpe_comparison = data[
         (data.seed == 42)
@@ -337,11 +337,12 @@ def plot_moment_detr_comparisons():
         else:
             ax.set_ylabel("ms")
     plt.tight_layout()
-    plt.savefig(Path("figures/metrics_for_upsample_tpe.png"))
+    plt.savefig(output_dir / "metrics_for_upsample_tpe.png")
 
 
 if __name__ == "__main__":
     # generate_summary()  # Can only be run if you have trained models in the expected directories
-    os.makedirs("figures", exist_ok=True)
-    plot_best_runs()
-    plot_moment_detr_comparisons()
+    output_dir = Path("results/model_comparison")
+    os.makedirs(output_dir, exist_ok=True)
+    plot_best_runs(output_dir)
+    plot_moment_detr_comparisons(output_dir)
