@@ -139,3 +139,20 @@ be selected explicitly with `--split test`, or include all three splits for a
 combined index. `--read-only` verifies/indexes existing features without computing
 misses. `--settings` accepts saved input settings, including training-fitted MinMax
 parameters when relevant. Head training never rescales the stored embeddings.
+
+## Waveform CNN baseline
+
+The waveform baseline feeds window-standardized cardiac FCG directly to the
+temporal CNN. It uses the same subject splits, validation calibration, and
+test matching protocol. The saved seed-42 run used batch size 64, versus 2
+for the embedding CNNs, so this is a single-seed baseline rather than a
+controlled comparison of input representations.
+
+Recreate the run in a fresh output directory from the repository root:
+
+```bash
+uv run --python 3.11.10 python -m src.cnn.waveform_ablation \
+  --device mps --seed 42 --out runs/cnn/cardiac/waveform_cnn/reproduction_seed_42
+```
+
+See the [saved seed-42 results](../../runs/cnn/cardiac/waveform_cnn/seed_42/pooled.csv).
