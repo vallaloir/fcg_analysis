@@ -29,11 +29,17 @@ Raw recordings, embedding caches, and large DETR checkpoints are not in Git:
 | FOSTER dataset (CSV recordings, CC BY) | OSF, [doi:10.17605/OSF.IO/3U6YB](https://doi.org/10.17605/OSF.IO/3U6YB) | `FOSTER/FOSTER_dataset_CSV/subXXX.csv` |
 | SOTER embeddings (>40 GB) | [Google Drive](https://drive.google.com/drive/folders/1wXpUf0JtCuu9ztsutJ9mjT_WhpCZC6ac), see the [embedding index README](src/soter/cardiac_embedding_index/README.md); or regenerate (step 2, ~12 h) | CNN: `soter_experiments/feature_cache/`; DETR: `.soter_cache/feature_cache/` |
 | MOMENT embeddings | [Google Drive](https://drive.google.com/file/d/1iwuVUyWjh5nkFtL7F-cuSOVnRM9sOvlP/view?usp=drive_link); or regenerate (step 2) | CNN: `moment_experiments/feature_cache/0.512s_0.5/`; DETR: `.frozen_moment_cache_0.512s_0.5/` |
-| Best DETR checkpoints | [Google Drive](https://drive.google.com/drive/folders/14LBSt4rSXYdzZ1lmK9ek4SHcEwInm1ia?usp=drive_link) | `saved_models/<model_type>/detr/` |
+| Best DETR checkpoints | [Google Drive](https://drive.google.com/drive/folders/14LBSt4rSXYdzZ1lmK9ek4SHcEwInm1ia?usp=drive_link) | `saved_models/<model_type>/detr/model_<timestamp>_<step>.pt` |
+| SOTER code and weights (only to regenerate SOTER embeddings) | `git clone https://github.com/SII-fkchen/SOTER`; weights: `uv run hf download SII-fkchen/SOTER --local-dir soter_checkpoint` | anywhere; pass as `--soter-repo` / `--checkpoint` |
+
+MOMENT weights (`AutonLab/MOMENT-1-large`) download automatically from Hugging
+Face on the first MOMENT DETR run. Keep the SOTER cache's namespace subfolder
+when extracting it (`feature_cache/<namespace>/...`).
 
 The CNN and DETR code read embeddings from different default folders, so to run
-both heads, copy or symlink the cache into both locations (or pass
-`--feature-cache-dir` to the CNN commands).
+both heads, copy or symlink the cache into both locations (e.g.
+`mkdir -p soter_experiments && ln -s ../.soter_cache/feature_cache soter_experiments/feature_cache`), or pass
+`--feature-cache-dir` to the CNN commands. Both heads use the same file format.
 
 Recordings contain `Time,ECG,PVDF,PZT,ACC,PCG,ERB`; annotations use `time_s,event`.
 
@@ -51,24 +57,38 @@ retrain or re-evaluate. Full CNN commands are in the
 and the evaluation CSVs/JSON listed in the table below.
 
 1. **Ground truth labels** (PCG → HSMM, then manual review):
-   `uv run python -m ground_truth.make_labels` → `ground_truth/labels/`;
-   `uv run python -m ground_truth.review` → `ground_truth/labels_reviewed/`.
-2. **Embeddings:** SOTER via `src.soter.prepare_features` (experiment guide);
-   MOMENT embeddings are generated on first DETR run if missing.
+   `uv run python -m ground_truth.make_labels` regenerates `ground_truth/labels/`.
+   The review itself was manual: `uv run python -m ground_truth.review` opens a
+   browser app that writes `ground_truth/labels_reviewed/`. The reviewed labels
+   used by all later steps are committed, so this step can be skipped.
+2. **Embeddings** (skip if you downloaded the caches):
+   SOTER: `uv run --group soter python -m src.soter.prepare_features` with the
+   SOTER repo and weights from the Data table (full command in the
+   [experiment guide](docs/cnn_experiments/README.md#prepare-soter-embeddings-when-needed)).
+   MOMENT: the first MOMENT DETR run (step 4) writes `.frozen_moment_cache_0.512s_0.5/`;
+   symlink it to `moment_experiments/feature_cache/0.512s_0.5/` for the CNN.
 3. **CNN heads** (SOTER, MOMENT; seeds 42–44): `src.cnn.train`, then
    `src.cnn.calibrate`, then `src.cnn.predict --split test --evaluate`
-   (experiment guide) → `runs/cnn/cardiac/{soter,moment}_cnn/seed_*/`.
-4. **DETR heads** (best config; seeds 42, 1000, 487398):
+   (commands in the experiment guide) → `runs/cnn/cardiac/{soter,moment}_cnn/seed_*/`.
+   The guide's `--out` folders are the committed runs, and the scripts refuse to
+   overwrite an existing folder, so pass a new `--out` (e.g.
+   `runs/reproduce/soter_cnn/seed_42`) and use that path as `RUN`. Replace
+   `--device mps` (Apple GPU) with `cuda` or `cpu` on other machines.
+4. **DETR heads** (best config; seeds 42, 1000, 487398). Uses CUDA if available,
+   otherwise CPU:
    ```bash
    uv run --group moment python -m src.detr_pipeline --model-type moment --use-tpe \
      --hidden-dim 384 --no-event-weight 0.1 --time-weight 15 \
      --window-duration 0.512 --overlap 0.5 --seed 42
    uv run --group moment python -m src.detr_pipeline --model-type moment \
-     --evaluate Test --model <timestamp_step>
+     --evaluate Test --model <timestamp>_<step>
    ```
-   Use `--model-type soter` for SOTER+DETR and `--model-type none --hidden-dim 8`
-   for the ablation; each run's settings are in `runs/pooled_results_per_run.csv`
-   → `runs/detr/cardiac/{moment,soter,none}_detr/model_<timestamp_step>/`.
+   Training saves `saved_models/<model_type>/detr/model_<timestamp>_<step>.pt`;
+   `--model` takes the part after `model_` (e.g. `20261204_121825_19` for the
+   downloaded MOMENT seed-42 checkpoint). Use `--model-type soter` for SOTER+DETR
+   and `--model-type none --hidden-dim 8` for the ablation; each run's settings
+   are in `runs/pooled_results_per_run.csv`. Evaluation writes
+   `runs/detr/cardiac/{moment,soter,none}_detr/model_<timestamp>_<step>/`.
 5. **Ablations:** waveform CNN via `src.cnn.waveform_ablation` (experiment guide);
    DETR without embeddings via `--model-type none` (step 4).
 6. **Signal-processing baseline:**

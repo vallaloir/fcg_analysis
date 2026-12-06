@@ -18,6 +18,6 @@ The Hungarian algorithm uses 1 and 5 as default classification and temporal weig
 
 ## Embeddings
 
-SOTER embeddings need to be in the expected format: download the cache according to the [cardiac embedding README](src/soter/cardiac_embedding_index/README.md) and copy the `feature_cache` directory into a new created directory named `.soter_cache` at the top level of the project. Warning: it requires over 40 GB of storage available in your machine.
+SOTER embeddings need to be in the expected format: download the cache according to the [cardiac embedding README](../soter/cardiac_embedding_index/README.md) and copy the `feature_cache` directory into a new created directory named `.soter_cache` at the top level of the project. Warning: it requires over 40 GB of storage available in your machine.
 
 The MOMENT embeddings are also distributed via [Google Drive](https://drive.google.com/file/d/1iwuVUyWjh5nkFtL7F-cuSOVnRM9sOvlP/view?usp=drive_link) only. Download them and put the extracted directory at the top level of the project with the default name `.frozen_moment_cache_0.512s_0.5`.
