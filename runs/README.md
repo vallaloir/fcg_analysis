@@ -2,11 +2,9 @@
 
 This directory is trackable for the project submission. Final CNN runs use:
 
-```text
-cnn/cardiac/
-  soter_cnn/seed_42/   seed_43/   seed_44/
-  moment_cnn/seed_42/  seed_43/   seed_44/
-```
+- [SOTER CNN](cnn/cardiac/soter_cnn/README.md) (seeds 42, 43, and 44)
+- [MOMENT CNN](cnn/cardiac/moment_cnn/README.md) (seeds 42, 43, and 44)
+- [Waveform CNN baseline](cnn/cardiac/waveform_cnn/seed_42/) (seed 42)
 
 Keep each run's `best_head.pt`, `config.json`, `manifest.csv`, `history.csv`,
 `training_summary.json`, calibration policy/search results, and evaluation CSVs.
