@@ -1,7 +1,8 @@
 """F1 per SNR decile of the test blocks, one line per method.
 
 Reads the outputs of `signal_quality.py` (block_snr_all.csv and block_scores_*.csv).
-Only seed 42 is plotted (see main); other seeds stay in the score files.
+Seeds of one method (name_sNN) are pooled per seed, then drawn as mean ± SD across seeds.
+soter_detr is a single run, so it has no band.
 
     .venv/bin/python -m src.plot_snr
 """
@@ -61,7 +62,7 @@ def plot(scores: pd.DataFrame, snr: pd.DataFrame, path: Path, bins: int = 10) ->
         ax.spines[['top', 'right']].set_visible(False)
         ax.grid(axis='y', color='#e6e5e0', linewidth=0.6)
     axes[0].set_ylabel('F1 (pooled, test subjects)')
-    fig.suptitle('FCG detection vs signal quality (test subjects, 5 s blocks)')
+    fig.suptitle('FCG detection vs signal quality (test subjects, 5 s blocks; mean ± SD over seeds)')
     fig.tight_layout(rect=(0, 0.07, 1, 1))  # room for the shared legend row
     fig.legend(*axes[0].get_legend_handles_labels(), loc='lower center', ncol=5, frameon=False, fontsize=9)
     fig.savefig(path, dpi=200)
@@ -75,8 +76,6 @@ def main() -> None:
     cols = ['participant_id', 'block_start', 'model', 'event', 'tp', 'fp', 'fn']
     scores = pd.concat(pd.read_csv(f)[cols] for f in sorted(args.dir.glob('block_scores_*.csv')))
     scores = scores.drop_duplicates(['participant_id', 'block_start', 'model', 'event'])  # springer is in both files
-    # Seed 42 only; unseeded names (springer, soter_detr) are single runs, soter_detr also seed 42.
-    scores = scores.loc[~scores.model.str.contains(r'_s\d+$') | scores.model.str.endswith('_s42')]
     plot(scores, pd.read_csv(args.dir / 'block_snr_all.csv'), args.dir / 'f1_vs_snr_test.png')
 
 
