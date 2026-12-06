@@ -1,3 +1,5 @@
+CMT paper ID: 16
+
 # Forcecardiography with foundation models
 
 This course project studies cardiac event detection from forcecardiography (FCG)
