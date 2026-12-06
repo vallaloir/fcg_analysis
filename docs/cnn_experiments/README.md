@@ -144,15 +144,18 @@ parameters when relevant. Head training never rescales the stored embeddings.
 
 The waveform baseline feeds window-standardized cardiac FCG directly to the
 temporal CNN. It uses the same subject splits, validation calibration, and
-test matching protocol. The saved seed-42 run used batch size 64, versus 2
-for the embedding CNNs, so this is a single-seed baseline rather than a
-controlled comparison of input representations.
+test matching protocol. The waveform runs use seeds 42, 43, and 44 with batch
+size 64. The embedding CNNs use batch size 2, so the comparison reflects
+differences in both input representation and training batch size.
 
-Recreate the run in a fresh output directory from the repository root:
+Recreate the runs in fresh output directories from the repository root:
 
 ```bash
-uv run --python 3.11.10 python -m src.cnn.waveform_ablation \
-  --device mps --seed 42 --out runs/cnn/cardiac/waveform_cnn/reproduction_seed_42
+for seed in 42 43 44; do
+  uv run --python 3.11.10 python -m src.cnn.waveform_ablation \
+    --device mps --seed "$seed" --out "runs/cnn/cardiac/waveform_cnn/reproduction_seed_$seed"
+done
 ```
 
-See the [saved seed-42 results](../../runs/cnn/cardiac/waveform_cnn/seed_42/pooled.csv).
+See the [per-seed pooled test results](../../runs/cnn/cardiac/waveform_cnn/summary/per_seed_pooled_metrics.csv)
+and [mean and sample standard deviation across seeds](../../runs/cnn/cardiac/waveform_cnn/summary/pooled_mean_std.csv).
