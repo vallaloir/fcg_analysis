@@ -19,9 +19,14 @@ the [experiment guide](../docs/cnn_experiments/README.md).
 Final DETR runs use:
 ```text
 detr/cardiac/
-  soter_detr/model_{run version}
-  moment_detr/seed_{run version}
+  moment_detr/model_{timestamp}_{step}
+  soter_detr/model_{timestamp}_{step}
+  none_detr/model_{timestamp}_{step}    # ablation without embeddings
 ```
+
+Test runs (seed in `pooled_results_per_run.csv`): MOMENT+DETR
+`model_20261204_121825_19` (42), `model_20261204_151408_16` (1000),
+`model_20261204_162151_18` (487398); SOTER+DETR `model_20261205_174033_18` (42).
 
 It allows to see the result of each run (which can also be found in
 `pooled_results_per_run.csv` more cleanly) and also the best models contain the
