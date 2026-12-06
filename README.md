@@ -52,21 +52,9 @@ The [SOTER extractor](src/soter/prepare_features.py) turns overlapping FCG windo
 
 The [temporal CNN](src/cnn/README.md) learns to detect S1 and S2 onsets from cached SOTER or MOMENT embeddings. The workflow trains the CNN head, calibrates its event detection settings on validation subjects, and evaluates the saved checkpoint and settings on held-out test subjects.
 
-## MOMENT EXPERIMENTS
+## DETR pipeline
 
-The MOMENT pipeline uses FCG component extraction from [preprocessing.py](src/preprocessing.py) and the shared FOSTER dataset and configuration. The `get_dataset_loaders` function sets model-specific windowing parameters and creates training, validation, and test loaders from the shared subject lists.
-
-[moment_pipeline.py](src/moment_experiments/moment_pipeline.py) trains a DETR head on MOMENT features, with sample-level features when `upsample=True` and patch-level features otherwise. The entry point configures the cardiac task and a frozen backbone, and runs training and validation loops. Model and task settings are configured in the entry point.
-
-`src/moment_experiments/detr_head.py` defines the functionality for the DETR head, including a backbone model (`MomentBackbone` for now). The DETR head is based on a thin transformer architecture (2 encoder/postprocessing layers and 3 queries) with a classification and a temporal head. The classification head is a single linear layer to classify the detected events, it can predict up to $\lfloor\frac{0.3}{\text{s in window}}\rfloor + 1$ for the cardiac task, which by default is 2. 0.3 is considered as an upper limit for heart rate (i.e. 200 bpm). The temporal head is a MLP with a final sigmoid layer that predicts the normalised sample of the event classified by the classification head as a ratio between 0 and 1, with 1 corresponding to the last sample in the window.
-
-`src/moment_experiments/moment_backbone.py` is now focused on MOMENT but it could easily be made generalisable to allow any foundation model. It may need adjustments in the forward method in that case. It allows to define whether the frozen model should be used or not and caches the embeddings in the first case, since it is not possible to obtain MOMENT embeddings on a CPU (even if using the frozen model only). It is also possible to define whether the returned embeddings are just at the patch level (8 samples in the case of MOMENT) or at sample level with the `upsample` parameter.
-
-### Run a pipeline check
-
-```bash
-uv run --group moment python -m src.moment_experiments.moment_pipeline
-```
+The [DETR pipeline](src/detr_pipeline.py) learns to detect S1 and S2 onsets from cached SOTER and MOMENT embeddings or generates MOMENT embeddings if not present. The workflow trains the DETR head evaluating them on validation subjects, and stores the best model weights and metadata based on sum of S1 and S2 macro F1 on validation subjects. It can also just evaluate the saved model on validation, train, or test subjects. More detailed instructions and information on the head can be found in the [DETR README.md](src/detr/README.md).
 
 ## Evaluation
 

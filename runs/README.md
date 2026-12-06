@@ -27,4 +27,7 @@ detr/cardiac/
 
 It allows to see the result of each run (which can also be found in
 `pooled_results_per_run.csv` more cleanly) and also the best models contain the
-`events.csv` with the predicted events from that model for the test set.
+`events.csv` with the predicted events from that model for the test set. The
+best DETR models are distributed via
+[Google Drive](https://drive.google.com/drive/folders/14LBSt4rSXYdzZ1lmK9ek4SHcEwInm1ia?usp=drive_link)
+since some are too large otherwise.
