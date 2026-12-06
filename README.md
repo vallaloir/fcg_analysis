@@ -9,14 +9,14 @@ reviewed. Respiratory annotation and SOTER experiments are also supported.
 
 1. Download `uv`. Instructions: https://docs.astral.sh/uv/getting-started/installation/.
 2. Run `uv sync` to get the expected environment.
-3. Run `uv run <filename> <param1> <param2> ... <param n>` to run a given file.
+3. Run `uv run python -m <dot-separate file path from top directory without .py> <param1> <param2> ... <param n>` to run a given file.
 
 
 MOMENT and SOTER require incompatible Transformers versions, so their dependencies are in mutually exclusive groups. Select the environment with `uv sync --group moment` or `uv sync --group soter`, and include the same group when running model-specific code:
 
 ```bash
-uv run --group moment python <filename> <arguments>
-uv run --group soter python <filename> <arguments>
+uv run --group moment python -m <dot-separate file path from top directory without .py> <arguments>
+uv run --group soter python -m <dot-separate file path from top directory without .py> <arguments>
 ```
 
 ## Setup and data
@@ -69,11 +69,3 @@ milliseconds among correctly matched events only; misses and false positives are
 excluded. Test subjects are reserved for evaluation after model and postprocessing
 settings are fixed. [EvaluationConfig](src/evaluation_config.py) controls subjects,
 events, tolerance, and optional half-open intervals on the original time axis.
-
-## FOR CONTRIBUTORS
-
-Install the recommended Ruff extension (charliermarsh.ruff) for linting and formatting and it is set so that it does it automatically on save.
-
-Run `uv add <package>` to install a new package and `uv remove <package>` to uninstall it.
-
-For model-specific dependencies, use `uv add --group soter <package>` or `uv add --group moment <package>`. Keep shared dependencies in the main project dependencies.
