@@ -19,3 +19,6 @@ src/moment_experiments/saved_models/
 # Source code under src/ is tracked separately.
 /soter_experiments/
 /moment_experiments/
+
+# Claude Code local settings
+.claude/
