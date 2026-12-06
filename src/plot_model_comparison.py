@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -14,7 +15,12 @@ from src.enums import Phase
 
 def generate_summary():
     HEAD_TYPE = "detr"
-    model_types: list[MODEL_TYPE] = ["moment", "soter", "none"]
+    model_types: list[Literal["baseline"] | MODEL_TYPE] = [
+        "baseline",
+        "moment",
+        "soter",
+        "none",
+    ]
     evaluation_results = []
     runs_with_different_seed = {
         "20261204_054853_18": 1000,
@@ -37,8 +43,22 @@ def generate_summary():
     }
     for head_type in ["cnn", "detr"]:
         for model_type in model_types:
+            if model_type == "baseline":
+                if head_type != "cnn":  # Just use the first head
+                    continue
+                pooled = pd.read_csv(
+                    Path("results/springer_baseline/fcg_test/pooled.csv")
+                )
+                metric_and_event_cols = pooled.columns
+                pooled["backbone"] = model_type
+                pooled["head"] = "none"
+                pooled["seed"] = -1  # Just to keep the column as int, no seed needed
+                pooled["phase"] = "test"
+                evaluation_results.append(pooled)
+                continue
+
             results_dir = Path(f"saved_models/{model_type}/{HEAD_TYPE}")
-            evaluation_dir = Path(f"evaluation_results/{model_type}/{HEAD_TYPE}")
+            evaluation_dir = Path(f"runs/{head_type}/cardiac/{model_type}_{head_type}")
             if head_type == "detr":
                 # Expects to have only the best model saved in the directory for each one
                 for file in os.scandir(results_dir):
@@ -58,14 +78,11 @@ def generate_summary():
             else:
                 if model_type == "none":
                     continue
-                cnn_results_dir = Path(
-                    f"runs/{head_type}/cardiac/{model_type}_{head_type}"
-                )
-                for seed_dir in os.scandir(cnn_results_dir):
+                for seed_dir in os.scandir(evaluation_dir):
                     if seed_dir.is_file() or seed_dir.name == "summary":
                         continue
                     results = pd.read_csv(
-                        cnn_results_dir
+                        evaluation_dir
                         / seed_dir.name
                         / "test_evaluation"
                         / "pooled_metrics.csv"
@@ -97,7 +114,7 @@ def generate_summary():
                     pooled = pd.read_csv(
                         evaluation_dir / model_dir.name / "pooled_validation.csv"
                     )
-                    macros_keys = pooled.columns
+                    metric_and_event_cols = pooled.columns
                     pooled["run"] = current_run
                     pooled["seed"] = runs_with_different_seed.get(current_run, 42)
                     pooled["phase"] = "validation"
@@ -111,7 +128,7 @@ def generate_summary():
                     pooled = pd.read_csv(
                         evaluation_dir / model_dir.name / "pooled_test.csv"
                     )
-                    macros_keys = pooled.columns
+                    metric_and_event_cols = pooled.columns
                     pooled["run"] = current_run
                     pooled["seed"] = runs_with_different_seed.get(current_run, 42)
                     pooled["phase"] = "test"
@@ -123,7 +140,9 @@ def generate_summary():
     params.remove("backbone")
     params.remove("head")
     pd.concat(evaluation_results)[
-        ["backbone", "head", "run", "seed", "phase"] + macros_keys.tolist() + params
+        ["backbone", "head", "run", "seed", "phase"]
+        + metric_and_event_cols.tolist()
+        + params
     ].to_csv(Path("runs/pooled_results_per_run.csv"), index=False)
 
 
@@ -132,11 +151,11 @@ def plot_best_runs(output_dir: Path) -> None:
     metrics = ["precision", "recall", "f1", "mae_ms"]
     data = pd.read_csv(Path("runs/pooled_results_per_run.csv"))
     best_models = data[data.phase == "test"]
-    best_models["backbone_head"] = best_models.backbone.str.cat(
+    best_models["Backbone + head"] = best_models.backbone.str.upper().str.cat(
         best_models["head"].str.upper(), " + "
     )
-    best_models = best_models[["backbone_head", "event"] + metrics].melt(
-        id_vars=["backbone_head", "event"],
+    best_models = best_models[["Backbone + head", "event"] + metrics].melt(
+        id_vars=["Backbone + head", "event"],
         value_vars=metrics,
         var_name="metric",
         value_name="value",
@@ -146,7 +165,7 @@ def plot_best_runs(output_dir: Path) -> None:
         kind="point",
         x="event",
         y="value",
-        hue="backbone_head",
+        hue="Backbone + head",
         col="metric",
         col_wrap=4,
         errorbar=("pi", 100),
@@ -341,7 +360,7 @@ def plot_moment_detr_comparisons(output_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    # generate_summary()  # Can only be run if you have trained models in the expected directories
+    # generate_summary()  # Can only be run with the trained models in saved_models
     output_dir = Path("results/model_comparison")
     os.makedirs(output_dir, exist_ok=True)
     plot_best_runs(output_dir)
