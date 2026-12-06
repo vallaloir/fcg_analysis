@@ -22,3 +22,6 @@ src/moment_experiments/saved_models/
 
 # Claude Code local settings
 .claude/
+
+# macOS Finder metadata
+.DS_Store

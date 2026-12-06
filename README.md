@@ -36,7 +36,7 @@ versions; select one group at a time. Cached CNN training needs only base depend
 | [src/foster_config.py](src/foster_config.py) | Shared subject splits, task settings, and polarity policy |
 | [src/foster_dataset.py](src/foster_dataset.py), [preprocessing.py](src/preprocessing.py) | Component preprocessing and windowing |
 | [src/soter/](src/soter/) | Shared frozen SOTER feature extraction for CNN and DETR heads |
-| [src/cnn/](src/cnn/README.md) | Cache-only CNN training, calibration, and prediction |
+| [src/cnn/](src/cnn/README.md) | CNN training, calibration, and prediction from cached embeddings or FCG waveforms |
 | [src/detr/](src/detr/), [detr_pipeline.py](src/detr_pipeline.py) | DETR-style head and pipeline |
 | [ground_truth/](ground_truth/README.md) | Annotation generation and review |
 | [src/soter/cardiac_embedding_index/](src/soter/cardiac_embedding_index/README.md) | Shared SOTER embedding index; arrays distributed separately |
@@ -55,6 +55,14 @@ The [temporal CNN](src/cnn/README.md) learns to detect S1 and S2 onsets from cac
 ## DETR pipeline
 
 The [DETR pipeline](src/detr_pipeline.py) learns to detect S1 and S2 onsets from cached SOTER and MOMENT embeddings or generates MOMENT embeddings if not present. The workflow trains the DETR head evaluating them on validation subjects, and stores the best model weights and metadata based on sum of S1 and S2 macro F1 on validation subjects. It can also just evaluate the saved model on validation, train, or test subjects. More detailed instructions and information on the head can be found in the [DETR README.md](src/detr/README.md).
+
+## Respiratory event detection (future work)
+
+The repository includes respiratory preprocessing and tools to generate and
+review inspiration and expiration annotations. SOTER feature preparation and
+CNN training also expose a respiratory task option. The reported CNN experiments
+focus on cardiac S1/S2 detection. These respiratory components provide a starting
+point for future experiments on breathing onset detection.
 
 ## Evaluation
 

@@ -286,27 +286,7 @@ def main(args):
                 flush=True,
             )
             break
-    state = torch.load(out / "best_head.pt", map_location=device, weights_only=True)
-    head.load_state_dict(state["head_state_dict"])
-    head.eval()
-    features, target = next(iter(loaders["val"]))
-    with torch.no_grad():
-        probability = (
-            dense_logits(head, features.to(device), args.window)
-            .sigmoid()[0]
-            .cpu()
-            .numpy()
-        )
-    info = datasets["val"].window_info(
-        validation.indices[0] if isinstance(validation, Subset) else 0
-    )
-    preview = dict(time_s=info["start_time_s"] + np.arange(args.window) / args.fs)
-    for k, event in enumerate(metadata["events"]):
-        preview[f"target_{event}"] = target[0, :, k].numpy()
-        preview[f"prob_{event}"] = probability[:, k]
-    pd.DataFrame(preview).to_csv(out / "val_window_preview.csv", index=False)
-    (out / "val_window_info.json").write_text(json.dumps(info) + "\n")
-    print(f"Saved best epoch {state['epoch']} to {out}", flush=True)
+    print(f"Saved best epoch {stopping.best_epoch} to {out}", flush=True)
 
 
 def parser(backbone=None):
