@@ -158,4 +158,4 @@ events, tolerance, and optional half-open intervals on the original time axis.
 - **Anna Moskvina:** SOTER embeddings, SOTER+CNN, MOMENT+CNN (using cached embeddings), evaluation code.
 - **Antonia Schroff:** Manual review tool and ground truth label creation, signal processing baseline, SNR evaluation.
 - **Anna Valldeoriola Cardó:** MOMENT embeddings, preprocessing, MOMENT+DETR, SOTER+DETR (using cached embeddings), model comparison plots.
-- TODO AI was used differently across team members: Anna VC minimised AI usage, while Anna M used it in this work mainly as a coding assistant for efficient coding, debugging and repository management, even if Anna VC used it less. The review app for ground truth creation was  We planned, reviewed and ran everything ourselves.
+- **AI usage**: AI was used differently across team members: Anna VC minimised AI usage, while Anna M used it in this work mainly as a coding assistant for efficient coding, debugging and repository management. The review app for ground truth creation was  We planned, reviewed and ran everything ourselves.
