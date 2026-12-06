@@ -62,7 +62,6 @@ def plot(scores: pd.DataFrame, snr: pd.DataFrame, path: Path, bins: int = 10) ->
         ax.spines[['top', 'right']].set_visible(False)
         ax.grid(axis='y', color='#e6e5e0', linewidth=0.6)
     axes[0].set_ylabel('F1 (pooled, test subjects)')
-    fig.suptitle('FCG detection vs signal quality (test subjects, 5 s blocks; mean ± SD over seeds)')
     fig.tight_layout(rect=(0, 0.07, 1, 1))  # room for the shared legend row
     fig.legend(*axes[0].get_legend_handles_labels(), loc='lower center', ncol=5, frameon=False, fontsize=9)
     fig.savefig(path, dpi=200)
