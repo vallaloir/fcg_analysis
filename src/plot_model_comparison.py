@@ -150,7 +150,7 @@ def generate_summary():
 def plot_best_runs(output_dir: Path) -> None:
     metrics = ["precision", "recall", "f1", "mae_ms"]
     data = pd.read_csv(Path("runs/pooled_results_per_run.csv"))
-    best_models = data[data.phase == "test"]
+    best_models = data[(data.phase == "test") & (data.backbone != "none")]
     best_models["Backbone + head"] = best_models.backbone.str.upper().str.cat(
         best_models["head"].str.upper(), " + "
     )
@@ -167,26 +167,20 @@ def plot_best_runs(output_dir: Path) -> None:
         y="value",
         hue="Backbone + head",
         col="metric",
-        col_wrap=4,
+        col_wrap=2,
         errorbar=("pi", 100),
-        dodge=0.3,
+        dodge=0.5,
         linestyle="none",
         capsize=0.1,
         sharey=False,
-    )
-    g.figure.suptitle(
-        "Metric Comparison for Best FCG Models", fontsize=14, fontweight="bold"
     )
     metrics_proper_names = ["Precision", "Recall", "F1", "MAE"]
     for i, ax in enumerate(g.axes.flat):
         ax.set_title(metrics_proper_names[i])
         ax.set_ylabel(metrics_proper_names[i])
         ax.set_xlabel(None)
-        if i < 3:
-            ax.set_ylim(0, 1)
-        else:
+        if i == 3:
             ax.set_ylabel("ms")
-    plt.tight_layout()
     plt.savefig(output_dir / "metrics_for_best_models.png")
 
 
@@ -245,7 +239,6 @@ def plot_moment_detr_comparisons(output_dir: Path) -> None:
             ax.set_ylim(0, 1)
         else:
             ax.set_ylabel("ms")
-    plt.tight_layout()
     plt.savefig(output_dir / "metrics_for_no_event.png")
 
     time_weight_comparison = data[
@@ -363,5 +356,6 @@ if __name__ == "__main__":
     # generate_summary()  # Can only be run with the trained models in saved_models
     output_dir = Path("results/model_comparison")
     os.makedirs(output_dir, exist_ok=True)
+    sns.set_theme(style="white", font_scale=1.7)
     plot_best_runs(output_dir)
     plot_moment_detr_comparisons(output_dir)
