@@ -1,0 +1,6 @@
+{
+  "best_epoch": 10,
+  "epochs_completed": 15,
+  "best_val_loss": 0.5495505567609034,
+  "elapsed_seconds": 303.5871645409934
+}

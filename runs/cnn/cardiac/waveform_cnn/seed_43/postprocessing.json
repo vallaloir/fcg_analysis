@@ -1,0 +1,6 @@
+{
+  "sound_threshold": 0.6,
+  "margin_cutoff": 0.24,
+  "separation": 0.15,
+  "smoothing_ms": 0.0
+}
