@@ -1,7 +1,7 @@
 """F1 per SNR decile of the test blocks, one line per method.
 
 Reads the outputs of `signal_quality.py` (block_snr_all.csv and block_scores_*.csv).
-Seeds of one method (name_sNN) are drawn as mean ± SD.
+Only seed 42 is plotted (see main); other seeds stay in the score files.
 
     .venv/bin/python -m src.plot_snr
 """
@@ -13,6 +13,16 @@ import numpy as np
 import pandas as pd
 
 from src.foster_config import TEST_IDS
+
+
+# method -> (legend label, colour, line style): colour = backbone, line = head.
+STYLE = {
+    'springer': ('Springer HSMM', '#0b0b0b', '-'),
+    'moment_cnn': ('MOMENT + CNN', '#2a78d6', '-'),
+    'soter_cnn': ('SOTER + CNN', '#eb6834', '-'),
+    'moment_detr': ('MOMENT + DETR', '#2a78d6', '--'),
+    'soter_detr': ('SOTER + DETR', '#eb6834', '--'),
+}
 
 
 def f1(t: pd.DataFrame) -> pd.Series:
@@ -42,17 +52,18 @@ def plot(scores: pd.DataFrame, snr: pd.DataFrame, path: Path, bins: int = 10) ->
     h.legend(frameon=False, loc='upper left', fontsize=9)
     h.spines[['top', 'right']].set_visible(False)
     for ax, event in zip(axes, ('S1', 'S2')):
-        for m, colour in zip(dict.fromkeys(t.method), ('#2a78d6', '#eb6834', '#3a9e5f', '#8a5cc2')):
+        for m in sorted(set(t.method), key=list(STYLE).index):
+            label, colour, line = STYLE[m]
             r = g.loc[(m, event)]
-            ax.plot(x, r['mean'], 'o-', color=colour, label=m)
+            ax.plot(x, r['mean'], marker='o', markersize=3.5, linestyle=line, color=colour, label=label)
             ax.fill_between(x, r['mean'] - r['std'], r['mean'] + r['std'], color=colour, alpha=0.2, linewidth=0)
         ax.set(title=event, xlabel='Block SNR (dB), median of each decile')
         ax.spines[['top', 'right']].set_visible(False)
         ax.grid(axis='y', color='#e6e5e0', linewidth=0.6)
     axes[0].set_ylabel('F1 (pooled, test subjects)')
-    axes[0].legend(frameon=False)
     fig.suptitle('FCG detection vs signal quality (test subjects, 5 s blocks)')
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.07, 1, 1))  # room for the shared legend row
+    fig.legend(*axes[0].get_legend_handles_labels(), loc='lower center', ncol=5, frameon=False, fontsize=9)
     fig.savefig(path, dpi=200)
     plt.close(fig)
 
@@ -64,6 +75,8 @@ def main() -> None:
     cols = ['participant_id', 'block_start', 'model', 'event', 'tp', 'fp', 'fn']
     scores = pd.concat(pd.read_csv(f)[cols] for f in sorted(args.dir.glob('block_scores_*.csv')))
     scores = scores.drop_duplicates(['participant_id', 'block_start', 'model', 'event'])  # springer is in both files
+    # Seed 42 only; unseeded names (springer, soter_detr) are single runs, soter_detr also seed 42.
+    scores = scores.loc[~scores.model.str.contains(r'_s\d+$') | scores.model.str.endswith('_s42')]
     plot(scores, pd.read_csv(args.dir / 'block_snr_all.csv'), args.dir / 'f1_vs_snr_test.png')
 
 
