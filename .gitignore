@@ -20,5 +20,8 @@ src/moment_experiments/saved_models/
 /soter_experiments/
 /moment_experiments/
 
+# Claude Code local settings
+.claude/
+
 # macOS Finder metadata
 .DS_Store
